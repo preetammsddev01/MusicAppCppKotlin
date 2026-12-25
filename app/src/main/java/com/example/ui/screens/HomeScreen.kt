@@ -52,6 +52,9 @@ import com.example.ui.components.AlbumArtworkImage
 import com.example.ui.components.AnimatedWaveformBars
 import com.example.ui.components.HiResFormatBadge
 import com.example.ui.theme.ErrorCoral
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassCardFill
+import com.example.ui.theme.GlassHighlightBorder
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.LosslessCyan
 import com.example.ui.theme.ObsidianBg
@@ -307,8 +310,9 @@ fun HomeScreen(
                         items(uiState.genres, key = { "genre_$it" }) { genre ->
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
-                                color = StudioConsole,
-                                border = BorderStroke(1.dp, HairlineBorder),
+                                color = GlassCardFill,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                border = BorderStroke(1.dp, GlassBorder),
                                 modifier = Modifier
                                     .testTag("home_genre_$genre")
                                     .clickable { onOpenGenreInSearch(genre) }
@@ -316,6 +320,7 @@ fun HomeScreen(
                                 Text(
                                     text = genre,
                                     style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                                 )
                             }
@@ -334,9 +339,10 @@ private fun FeaturedReleaseHeroCard(
     onToggleLike: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = StudioConsole,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+        shape = RoundedCornerShape(22.dp),
+        color = GlassCardFill,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, GlassHighlightBorder),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("featured_hero_card")
@@ -348,8 +354,9 @@ private fun FeaturedReleaseHeroCard(
                 .background(
                     Brush.horizontalGradient(
                         colors = listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                            StudioConsole
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            LosslessCyan.copy(alpha = 0.06f),
+                            Color.Transparent
                         )
                     )
                 )
@@ -429,8 +436,8 @@ private fun QuickPickTile(
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f) else TonalRack,
-        border = BorderStroke(1.dp, if (isActive) MaterialTheme.colorScheme.primary else HairlineBorder),
+        color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f) else GlassCardFill,
+        border = BorderStroke(1.dp, if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else GlassBorder),
         modifier = modifier
             .height(58.dp)
             .testTag("quick_pick_${track.id}")
@@ -574,8 +581,8 @@ private fun StreamUnavailableCard(
 ) {
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = StudioConsole,
-        border = BorderStroke(1.dp, HairlineBorder),
+        color = GlassCardFill,
+        border = BorderStroke(1.dp, GlassBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

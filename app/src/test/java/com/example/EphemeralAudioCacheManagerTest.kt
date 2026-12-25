@@ -125,7 +125,7 @@ class EphemeralAudioCacheManagerTest {
             artist = "Miles Davis",
             album = "Kind of Blue",
             albumArtUrl = null,
-            streamUrl = "https://deepstorage.dev/testappuser/native.flac",
+            streamUrl = "https://music.example.com/library/native.flac",
             format = "FLAC",
             sampleRateHz = 96000,
             bitDepth = 24,
@@ -135,13 +135,13 @@ class EphemeralAudioCacheManagerTest {
         val aiffTrack = flacTrack.copy(
             id = "trk_aiff",
             title = "AIFF Studio Master",
-            streamUrl = "https://deepstorage.dev/testappuser/track.aiff",
+            streamUrl = "https://music.example.com/library/track.aiff",
             format = "AIFF"
         )
         val htmlTrack = flacTrack.copy(
             id = "trk_html",
             title = "Broken Web Page",
-            streamUrl = "https://deepstorage.dev/testappuser/broken.flac"
+            streamUrl = "https://music.example.com/library/broken.flac"
         )
 
         val flacState = manager.prepareTrack(flacTrack)

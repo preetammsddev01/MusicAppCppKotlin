@@ -4,7 +4,6 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
-#include <vector>
 
 namespace aether {
 
@@ -21,31 +20,55 @@ enum class PcmEncoding : int32_t {
     PcmFloat = 3
 };
 
-struct BiquadFilter {
+struct BiquadCoeffs {
     double b0 = 1.0;
     double b1 = 0.0;
     double b2 = 0.0;
     double a1 = 0.0;
     double a2 = 0.0;
     bool active = false;
+};
 
+struct BiquadState {
     double z1[kMaxChannels]{};
     double z2[kMaxChannels]{};
 
-    void resetState() {
+    void reset() {
         for (int ch = 0; ch < kMaxChannels; ++ch) {
             z1[ch] = 0.0;
             z2[ch] = 0.0;
         }
     }
 
-    inline double processSample(double x, int ch) {
-        if (!active) return x;
-        const double y = b0 * x + z1[ch];
-        z1[ch] = b1 * x - a1 * y + z2[ch];
-        z2[ch] = b2 * x - a2 * y;
+    inline double processSample(const BiquadCoeffs& c, double x, int ch) {
+        if (!c.active) return x;
+        const double y = c.b0 * x + z1[ch];
+        z1[ch] = c.b1 * x - c.a1 * y + z2[ch];
+        z2[ch] = c.b2 * x - c.a2 * y;
         return y;
     }
+};
+
+struct ParamSnapshot {
+    int32_t sampleRateHz = 44100;
+    int32_t channelCount = 2;
+    PcmEncoding encoding = PcmEncoding::Pcm16Bit;
+    bool active = false;
+
+    double preampLinear = 1.0;
+    std::array<BiquadCoeffs, kNumEqBands> eqCoeffs{};
+    BiquadCoeffs bassShelfCoeffs{};
+
+    // Walkman-inspired Hi-Res Clarity stage: sibilance softening + airy silk shelf + subtle HF detail
+    BiquadCoeffs claritySmoothCoeffs{};
+    BiquadCoeffs clarityAirCoeffs{};
+    BiquadCoeffs airExciterHpCoeffs{};
+    double airExciterMix = 0.0;
+
+    // All-pass phase decorrelator parameters for artifact-free M/S spatial width
+    bool applyVirtualizer = false;
+    double stereoWidth = 1.0;
+    double virtualizerMix = 0.0;
 };
 
 class AetherDspEngine {
@@ -59,7 +82,8 @@ public:
         const float* bandGainsDb,
         int32_t bandCount,
         int32_t bassBoostStrength,
-        int32_t virtualizerStrength
+        int32_t virtualizerStrength,
+        int32_t hiResClarityStrength
     );
 
     bool isProcessingActive() const;
@@ -71,42 +95,66 @@ public:
     );
 
 private:
-    void rebuildCoefficientsLocked();
+    void publishSnapshotLocked();
+    void buildSnapshotLocked(ParamSnapshot& out) const;
+    void resetAudioThreadState();
+
     static void configurePeakingBiquad(
-        BiquadFilter& filter,
+        BiquadCoeffs& coeffs,
         double freqHz,
         double sampleRateHz,
         double q,
         double gainDb
     );
     static void configureLowShelfBiquad(
-        BiquadFilter& filter,
+        BiquadCoeffs& coeffs,
         double freqHz,
         double sampleRateHz,
         double slope,
         double gainDb
     );
+    static void configureHighShelfBiquad(
+        BiquadCoeffs& coeffs,
+        double freqHz,
+        double sampleRateHz,
+        double slope,
+        double gainDb
+    );
+    static void configureHighPassBiquad(
+        BiquadCoeffs& coeffs,
+        double freqHz,
+        double sampleRateHz,
+        double q
+    );
 
-    mutable std::mutex mutex_;
+    // Protects only control-thread parameter writers; never acquired on the audio render thread.
+    mutable std::mutex writerMutex_;
 
+    // Writer-side source parameters
     int32_t sampleRateHz_ = 44100;
     int32_t channelCount_ = 2;
     PcmEncoding encoding_ = PcmEncoding::Pcm16Bit;
-
     bool dspEnabled_ = true;
     std::array<float, kNumEqBands> bandGainsDb_{};
     int32_t bassBoostStrength_ = 0;
     int32_t virtualizerStrength_ = 0;
+    int32_t hiResClarityStrength_ = 0;
+
+    // Wait-free ARM64-safe seqlock snapshot for real-time audio thread reads
+    ParamSnapshot snapshot_{};
+    std::atomic<uint64_t> snapshotSeq_{0};
     std::atomic<bool> processingActive_{false};
+    std::atomic<uint64_t> resetGeneration_{0};
 
-    double preampLinear_ = 1.0;
-    std::array<BiquadFilter, kNumEqBands> eqFilters_{};
-    BiquadFilter bassShelfFilter_{};
-
-    // All-pass phase decorrelator state for artifact-free M/S spatial width
+    // Audio-thread-only cached copy & filter delay state (never touched by writer threads)
+    ParamSnapshot lastGoodSnapshot_{};
+    uint64_t lastSeenResetGeneration_ = 0;
+    std::array<BiquadState, kNumEqBands> eqStates_{};
+    BiquadState bassShelfState_{};
+    BiquadState claritySmoothState_{};
+    BiquadState clarityAirState_{};
+    BiquadState airExciterHpState_{};
     double sideApZ1_ = 0.0;
-    double stereoWidth_ = 1.0;
-    double virtualizerMix_ = 0.0;
 };
 
 }  // namespace aether

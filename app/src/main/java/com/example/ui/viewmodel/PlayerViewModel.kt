@@ -15,6 +15,9 @@ import com.example.playback.PlaybackTelemetryBus
 import com.example.ui.theme.LosslessCyan
 import com.example.ui.theme.StudioAmber
 import com.example.ui.util.AlbumArtPaletteExtractor
+import com.example.ui.util.DefaultBackdropBottom
+import com.example.ui.util.DefaultBackdropMid
+import com.example.ui.util.DefaultBackdropTop
 import com.example.ui.util.ExtractedAlbumColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +44,9 @@ data class PlaybackUiState(
     val isHiResSignal: Boolean = false,
     val accentColor: Color = StudioAmber,
     val secondaryGlowColor: Color = LosslessCyan,
+    val backdropTopColor: Color = DefaultBackdropTop,
+    val backdropMidColor: Color = DefaultBackdropMid,
+    val backdropBottomColor: Color = DefaultBackdropBottom,
     val isPreparingAudio: Boolean = false,
     val prepStatusMessage: String? = null,
     val prepProgress: Float = 0f,
@@ -116,6 +122,9 @@ class PlayerViewModel(
             isHiResSignal = isHiRes,
             accentColor = base.colors.primaryAccent,
             secondaryGlowColor = base.colors.secondaryGlow,
+            backdropTopColor = base.colors.backdropTop,
+            backdropMidColor = base.colors.backdropMid,
+            backdropBottomColor = base.colors.backdropBottom,
             isPreparingAudio = snapshot.isPreparingAudio ||
                 currentPrep?.status == TempPrepStatus.DOWNLOADING ||
                 currentPrep?.status == TempPrepStatus.CONVERTING,

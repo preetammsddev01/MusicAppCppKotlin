@@ -18,6 +18,19 @@ class NativeDspAudioProcessor(
     private var encodingType: Int = ENCODING_PCM_16
     @Volatile
     private var processingActiveCached: Boolean = false
+    @Volatile
+    private var lastReportedConfigured: Boolean? = null
+    @Volatile
+    private var lastReportedActive: Boolean? = null
+
+    private fun emitStateIfChanged(isConfigured: Boolean, isProcessingActive: Boolean) {
+        if (lastReportedConfigured == isConfigured && lastReportedActive == isProcessingActive) {
+            return
+        }
+        lastReportedConfigured = isConfigured
+        lastReportedActive = isProcessingActive
+        onStateChanged(isConfigured, isProcessingActive)
+    }
 
     @Synchronized
     fun updateDspState(state: EqualizerState) {
@@ -28,11 +41,12 @@ class NativeDspAudioProcessor(
             enabled = state.isDspEnabled,
             bandGainsDb = gains,
             bassBoostStrength = state.bassBoostStrength,
-            virtualizerStrength = state.virtualizerStrength
+            virtualizerStrength = state.virtualizerStrength,
+            hiResClarityStrength = state.hiResClarityStrength
         )
         val active = isProcessingActiveNow()
         processingActiveCached = active
-        onStateChanged(outputAudioFormat != AudioFormat.NOT_SET, active)
+        emitStateIfChanged(outputAudioFormat != AudioFormat.NOT_SET, active)
     }
 
     fun isProcessingActiveNow(): Boolean {
@@ -46,7 +60,7 @@ class NativeDspAudioProcessor(
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (!NativeDspBridge.isNativeLoaded) {
             processingActiveCached = false
-            onStateChanged(false, false)
+            emitStateIfChanged(false, false)
             return AudioFormat.NOT_SET
         }
         val mappedEncoding = when (inputAudioFormat.encoding) {
@@ -70,7 +84,7 @@ class NativeDspAudioProcessor(
         )
         val active = isProcessingActiveNow()
         processingActiveCached = active
-        onStateChanged(true, active)
+        emitStateIfChanged(true, active)
         return inputAudioFormat
     }
 
@@ -135,7 +149,7 @@ class NativeDspAudioProcessor(
 
     override fun onReset() {
         NativeDspBridge.resetState(nativeHandle)
-        onStateChanged(false, isProcessingActiveNow())
+        emitStateIfChanged(false, isProcessingActiveNow())
     }
 
     @Synchronized

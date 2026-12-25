@@ -2,6 +2,9 @@ package com.example.audio
 
 import com.example.data.model.TrackEntity
 import com.example.data.remote.InvalidAudioStreamException
+import com.example.data.remote.MegaCloudClient
+import com.example.data.remote.MegaCtrDecryptingInputStream
+import com.example.data.remote.MegaDownloadUrlCache
 import com.example.data.remote.StreamUrlResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -50,7 +53,8 @@ data class TempTrackState(
 
 class EphemeralAudioCacheManager(
     private val tempDir: File,
-    private val okHttpClient: OkHttpClient
+    private val okHttpClient: OkHttpClient,
+    private val megaUrlCache: MegaDownloadUrlCache = MegaDownloadUrlCache()
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -86,7 +90,10 @@ class EphemeralAudioCacheManager(
         }
     }
 
-    suspend fun prepareTrack(track: TrackEntity): TempTrackState {
+    suspend fun prepareTrack(
+        track: TrackEntity,
+        lowPriority: Boolean = false
+    ): TempTrackState {
         ensureTempDirReady()
         val finalFile = finalTempFileFor(track)
         if (finalFile.exists() && finalFile.length() > 0L) {
@@ -106,7 +113,7 @@ class EphemeralAudioCacheManager(
         val deferred = inFlight.computeIfAbsent(track.id) {
             scope.async {
                 try {
-                    downloadAndPrepareInternal(track, finalFile)
+                    downloadAndPrepareInternal(track, finalFile, lowPriority = lowPriority)
                 } finally {
                     inFlight.remove(track.id)
                 }
@@ -128,37 +135,36 @@ class EphemeralAudioCacheManager(
         }
     }
 
+    /**
+     * Pre-fetches only the immediate next track at low CPU priority so background I/O
+     * never competes with the active audio stream or MEGA rate limits.
+     */
+    fun prepareNextTrackInBackground(
+        tracks: List<TrackEntity>,
+        currentIndex: Int,
+        onTrackReady: (index: Int, track: TrackEntity, state: TempTrackState) -> Unit = { _, _, _ -> }
+    ) {
+        backgroundQueueJob?.cancel()
+        val nextIndex = currentIndex + 1
+        if (nextIndex !in tracks.indices) return
+        val nextTrack = tracks[nextIndex]
+        if (getReadyUri(nextTrack.id) != null) return
+
+        backgroundQueueJob = scope.launch {
+            ensureActive()
+            val result = prepareTrack(nextTrack, lowPriority = true)
+            if (result.status == TempPrepStatus.READY) {
+                onTrackReady(nextIndex, nextTrack, result)
+            }
+        }
+    }
+
     fun prepareQueueInBackground(
         tracks: List<TrackEntity>,
         startIndex: Int,
         onTrackReady: (index: Int, track: TrackEntity, state: TempTrackState) -> Unit
     ) {
-        backgroundQueueJob?.cancel()
-        if (tracks.size <= 1) return
-
-        val orderedIndices = buildList {
-            for (i in (startIndex + 1) until tracks.size) add(i)
-            for (i in 0 until startIndex) add(i)
-        }
-
-        backgroundQueueJob = scope.launch {
-            val semaphore = Semaphore(1)
-            coroutineScope {
-                orderedIndices.map { idx ->
-                    async {
-                        ensureActive()
-                        semaphore.withPermit {
-                            ensureActive()
-                            val track = tracks[idx]
-                            val result = prepareTrack(track)
-                            if (result.status == TempPrepStatus.READY) {
-                                onTrackReady(idx, track, result)
-                            }
-                        }
-                    }
-                }.awaitAll()
-            }
-        }
+        prepareNextTrackInBackground(tracks, startIndex, onTrackReady)
     }
 
     fun cancelQueuePreparation() {
@@ -183,7 +189,8 @@ class EphemeralAudioCacheManager(
 
     private suspend fun downloadAndPrepareInternal(
         track: TrackEntity,
-        finalFile: File
+        finalFile: File,
+        lowPriority: Boolean
     ): TempTrackState {
         ensureTempDirReady()
         val partFile = File(tempDir, "${opaqueKey(track)}.part")
@@ -198,7 +205,7 @@ class EphemeralAudioCacheManager(
         )
 
         return try {
-            downloadStreamToFile(track, partFile)
+            downloadStreamToFile(track, partFile, lowPriority = lowPriority)
             val container = AudioByteConverter.sniffContainer(partFile)
 
             when {
@@ -283,14 +290,27 @@ class EphemeralAudioCacheManager(
         }
     }
 
-    private suspend fun downloadStreamToFile(track: TrackEntity, partFile: File) {
-        val prevPriority = runCatching {
-            val p = android.os.Process.getThreadPriority(android.os.Process.myTid())
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-            p
-        }.getOrNull()
+    private suspend fun downloadStreamToFile(
+        track: TrackEntity,
+        partFile: File,
+        lowPriority: Boolean
+    ) {
+        val prevPriority = if (lowPriority) {
+            runCatching {
+                val p = android.os.Process.getThreadPriority(android.os.Process.myTid())
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                p
+            }.getOrNull()
+        } else {
+            null
+        }
 
         try {
+            if (MegaCloudClient.isMegaTrackUri(track.streamUrl)) {
+                downloadAndDecryptMegaTrack(track, partFile)
+                return
+            }
+
             var targetUrl = track.streamUrl
             repeat(2) { attempt ->
                 coroutineContext.ensureActive()
@@ -330,44 +350,12 @@ class EphemeralAudioCacheManager(
                         }
 
                         val body = response.body ?: throw IOException("Empty audio response body.")
-                        val totalBytes = body.contentLength()
-                        var downloadedBytes = 0L
-                        var lastReportedBytes = 0L
-                        var lastReportedProgress = -1f
-
-                        body.byteStream().use { input ->
-                            BufferedOutputStream(FileOutputStream(partFile), 64 * 1024).use { output ->
-                                val buffer = ByteArray(64 * 1024)
-                                while (true) {
-                                    if (!coroutineContext.isActive) {
-                                        throw CancellationException("Download cancelled")
-                                    }
-                                    val read = input.read(buffer)
-                                    if (read < 0) break
-                                    output.write(buffer, 0, read)
-                                    downloadedBytes += read
-                                    val progress = if (totalBytes > 0L) {
-                                        (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                                    } else {
-                                        0f
-                                    }
-                                    val bytesDelta = downloadedBytes - lastReportedBytes
-                                    val pctDelta = progress - lastReportedProgress
-                                    if (bytesDelta >= 512 * 1024 || (totalBytes > 0L && pctDelta >= 0.05f)) {
-                                        lastReportedBytes = downloadedBytes
-                                        lastReportedProgress = progress
-                                        updateTrackState(
-                                            TempTrackState(
-                                                trackId = track.id,
-                                                status = TempPrepStatus.DOWNLOADING,
-                                                progress = progress
-                                            )
-                                        )
-                                    }
-                                }
-                                output.flush()
-                            }
-                        }
+                        streamInputToPartFile(
+                            trackId = track.id,
+                            input = body.byteStream(),
+                            totalBytes = body.contentLength(),
+                            partFile = partFile
+                        )
                         return
                     }
                 } finally {
@@ -379,6 +367,99 @@ class EphemeralAudioCacheManager(
             if (prevPriority != null) {
                 runCatching { android.os.Process.setThreadPriority(prevPriority) }
             }
+        }
+    }
+
+    private suspend fun downloadAndDecryptMegaTrack(track: TrackEntity, partFile: File) {
+        coroutineContext.ensureActive()
+        val locator = MegaCloudClient.parseTrackLocator(track.streamUrl)
+            ?: throw InvalidAudioStreamException("Invalid MEGA audio track locator.")
+
+        var forceRefresh = false
+        repeat(2) { attempt ->
+            val target = megaUrlCache.resolve(okHttpClient, locator, forceRefresh = forceRefresh)
+            coroutineContext.ensureActive()
+
+            val request = Request.Builder().url(target.url).get().build()
+            val call = okHttpClient.newCall(request)
+            val cancelJob = coroutineContext[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) call.cancel()
+            }
+            try {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val code = response.code
+                        if ((code == 403 || code == 410) && attempt == 0) {
+                            megaUrlCache.invalidate(locator)
+                            forceRefresh = true
+                            return@use
+                        }
+                        throw MegaCloudClient.mapHttpError(code, "downloading audio from MEGA")
+                    }
+                    val body = response.body ?: throw IOException("Empty MEGA audio response body.")
+                    val totalBytes = if (body.contentLength() > 0L) body.contentLength() else target.sizeBytes
+                    MegaCtrDecryptingInputStream(
+                        source = body.byteStream(),
+                        rawFileKey = locator.rawFileKey,
+                        startBlockIndex = 0L,
+                        skipInBlock = 0
+                    ).use { decrypted ->
+                        streamInputToPartFile(
+                            trackId = track.id,
+                            input = decrypted,
+                            totalBytes = totalBytes,
+                            partFile = partFile
+                        )
+                    }
+                    return
+                }
+            } finally {
+                cancelJob?.dispose()
+            }
+        }
+        throw MegaCloudClient.mapHttpError(403, "downloading audio from MEGA")
+    }
+
+    private suspend fun streamInputToPartFile(
+        trackId: String,
+        input: java.io.InputStream,
+        totalBytes: Long,
+        partFile: File
+    ) {
+        var downloadedBytes = 0L
+        var lastReportedBytes = 0L
+        var lastReportedProgress = -1f
+
+        BufferedOutputStream(FileOutputStream(partFile), 64 * 1024).use { output ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                if (!coroutineContext.isActive) {
+                    throw CancellationException("Download cancelled")
+                }
+                val read = input.read(buffer)
+                if (read < 0) break
+                output.write(buffer, 0, read)
+                downloadedBytes += read
+                val progress = if (totalBytes > 0L) {
+                    (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                val bytesDelta = downloadedBytes - lastReportedBytes
+                val pctDelta = progress - lastReportedProgress
+                if (bytesDelta >= 512 * 1024 || (totalBytes > 0L && pctDelta >= 0.05f)) {
+                    lastReportedBytes = downloadedBytes
+                    lastReportedProgress = progress
+                    updateTrackState(
+                        TempTrackState(
+                            trackId = trackId,
+                            status = TempPrepStatus.DOWNLOADING,
+                            progress = progress
+                        )
+                    )
+                }
+            }
+            output.flush()
         }
     }
 

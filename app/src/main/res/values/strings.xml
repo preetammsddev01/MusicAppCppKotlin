@@ -19,6 +19,8 @@
     <string name="dsp_bypass_label">DSP Engine</string>
     <string name="bass_boost_label">Bass Boost</string>
     <string name="virtualizer_label">Spatial Width</string>
+    <string name="hires_clarity_label">Hi-Res Clarity</string>
+    <string name="hires_clarity_subtitle">Smooth 5.2 kHz voice transition · airy 11.5 kHz silk detail</string>
     <string name="playback_notification_channel">Hi-Res Audio Playback</string>
     <string name="catalog_unavailable_title">Music Stream Unavailable</string>
     <string name="catalog_unavailable_subtitle">Unable to load tracks right now. Tap Retry Connection or verify the streaming catalog manifest is online.</string>

@@ -5,10 +5,14 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 object AdminServerConfig {
 
-    const val DEFAULT_PUBLIC_BASE_URL = "https://deepstorage.dev/testappuser"
+    const val DEFAULT_PUBLIC_BASE_URL = "https://mega.nz/folder/gEo13T4I#MLfscPgxDAo_EOta8lTeqQ"
     private const val LEGACY_PLACEHOLDER_URL = "https://your-music-server.example.com"
+    private const val DEPRECATED_LEGACY_HOST = "deepstorage.dev"
     private const val PLACEHOLDER_TOKEN = "YOUR_AUDIO_SERVER_TOKEN"
     private const val OPTIONAL_PLACEHOLDER_TOKEN = "OPTIONAL_AUDIO_SERVER_TOKEN"
+
+    private fun isDeprecatedLegacyValue(value: String): Boolean =
+        value.contains(DEPRECATED_LEGACY_HOST, ignoreCase = true)
 
     private fun readBuildConfigField(name: String): String {
         return runCatching {
@@ -19,10 +23,15 @@ object AdminServerConfig {
     val rawBaseUrl: String
         get() {
             val configured = readBuildConfigField("AUDIO_SERVER_BASE_URL")
-            return if (configured.isEmpty() || configured.equals(LEGACY_PLACEHOLDER_URL, ignoreCase = true)) {
+            return if (
+                configured.isEmpty() ||
+                configured.equals(LEGACY_PLACEHOLDER_URL, ignoreCase = true) ||
+                isDeprecatedLegacyValue(configured)
+            ) {
                 DEFAULT_PUBLIC_BASE_URL
             } else {
-                configured.trimEnd('/')
+                // Preserve #SHARE_KEY fragment for MEGA links; only trim trailing slash when no fragment exists
+                if (configured.contains('#')) configured else configured.trimEnd('/')
             }
         }
 
@@ -37,7 +46,7 @@ object AdminServerConfig {
     val catalogEndpoint: String
         get() {
             val raw = readBuildConfigField("AUDIO_SERVER_CATALOG_ENDPOINT").trimStart('/')
-            return if (raw.equals("AUTO_PROBE", ignoreCase = true)) "" else raw
+            return if (raw.equals("AUTO_PROBE", ignoreCase = true) || isDeprecatedLegacyValue(raw)) "" else raw
         }
 
     val directTrackEntries: List<String>
@@ -49,7 +58,7 @@ object AdminServerConfig {
                 .removeSuffix("]")
                 .split('\n', '\r', ',', ';')
                 .map { it.trim().trim('"', '\'') }
-                .filter { it.isNotEmpty() && !it.startsWith("#") }
+                .filter { it.isNotEmpty() && !it.startsWith("#") && !isDeprecatedLegacyValue(it) }
         }
 
     val authToken: String

@@ -109,30 +109,23 @@ inline void writeNormalizedSample(uint8_t* ptr, PcmEncoding encoding, double val
 
 AetherDspEngine::AetherDspEngine() {
     bandGainsDb_.fill(0.0f);
-    rebuildCoefficientsLocked();
+    std::lock_guard<std::mutex> lock(writerMutex_);
+    publishSnapshotLocked();
+    lastGoodSnapshot_ = snapshot_;
 }
 
 void AetherDspEngine::configure(int32_t sampleRateHz, int32_t channelCount, PcmEncoding encoding) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> lock(writerMutex_);
     sampleRateHz_ = std::max(sampleRateHz, 8000);
     channelCount_ = std::clamp(channelCount, 1, kMaxChannels);
     encoding_ = encoding;
-    sideApZ1_ = 0.0;
-
-    for (auto& filter : eqFilters_) {
-        filter.resetState();
-    }
-    bassShelfFilter_.resetState();
-    rebuildCoefficientsLocked();
+    resetGeneration_.fetch_add(1, std::memory_order_release);
+    publishSnapshotLocked();
 }
 
 void AetherDspEngine::resetState() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (auto& filter : eqFilters_) {
-        filter.resetState();
-    }
-    bassShelfFilter_.resetState();
-    sideApZ1_ = 0.0;
+    // Non-blocking: signal the audio thread to clear its own delay lines before next buffer.
+    resetGeneration_.fetch_add(1, std::memory_order_release);
 }
 
 void AetherDspEngine::updateParameters(
@@ -140,9 +133,10 @@ void AetherDspEngine::updateParameters(
     const float* bandGainsDb,
     int32_t bandCount,
     int32_t bassBoostStrength,
-    int32_t virtualizerStrength
+    int32_t virtualizerStrength,
+    int32_t hiResClarityStrength
 ) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> lock(writerMutex_);
     dspEnabled_ = enabled;
     const int32_t count = std::min(bandCount, kNumEqBands);
     for (int32_t i = 0; i < count; ++i) {
@@ -150,14 +144,32 @@ void AetherDspEngine::updateParameters(
     }
     bassBoostStrength_ = std::clamp(bassBoostStrength, 0, 1000);
     virtualizerStrength_ = std::clamp(virtualizerStrength, 0, 1000);
-    rebuildCoefficientsLocked();
+    hiResClarityStrength_ = std::clamp(hiResClarityStrength, 0, 1000);
+    publishSnapshotLocked();
 }
 
 bool AetherDspEngine::isProcessingActive() const {
     return processingActive_.load(std::memory_order_acquire);
 }
 
-void AetherDspEngine::rebuildCoefficientsLocked() {
+void AetherDspEngine::publishSnapshotLocked() {
+    // Odd sequence marks write-in-progress; even sequence marks a complete, consistent snapshot.
+    snapshotSeq_.fetch_add(1, std::memory_order_release);
+    std::atomic_thread_fence(std::memory_order_release);
+
+    buildSnapshotLocked(snapshot_);
+    const bool isActive = snapshot_.active;
+
+    std::atomic_thread_fence(std::memory_order_release);
+    snapshotSeq_.fetch_add(1, std::memory_order_release);
+    processingActive_.store(isActive, std::memory_order_release);
+}
+
+void AetherDspEngine::buildSnapshotLocked(ParamSnapshot& out) const {
+    out.sampleRateHz = sampleRateHz_;
+    out.channelCount = channelCount_;
+    out.encoding = encoding_;
+
     bool anyBandNonZero = false;
     double maxPositiveGain = 0.0;
 
@@ -170,7 +182,7 @@ void AetherDspEngine::rebuildCoefficientsLocked() {
             }
         }
         configurePeakingBiquad(
-            eqFilters_[i],
+            out.eqCoeffs[i],
             kBandFrequenciesHz[i],
             static_cast<double>(sampleRateHz_),
             1.41421356,
@@ -181,41 +193,83 @@ void AetherDspEngine::rebuildCoefficientsLocked() {
     // Bass Boost: 0..1000 -> 0..+9 dB analog low-shelf at 68 Hz
     const double bassGainDb = dspEnabled_ ? (static_cast<double>(bassBoostStrength_) / 1000.0) * 9.0 : 0.0;
     configureLowShelfBiquad(
-        bassShelfFilter_,
+        out.bassShelfCoeffs,
         68.0,
         static_cast<double>(sampleRateHz_),
         0.75,
         bassGainDb
     );
 
+    // Hi-Res Clarity: gentle 5.2 kHz smoothing (keeps presence open) + airy 11 kHz silk shelf + subtle HF detail
+    const double clarityNorm = dspEnabled_ ? (static_cast<double>(hiResClarityStrength_) / 1000.0) : 0.0;
+    const double smoothDipDb = -0.8 * clarityNorm;
+    const double airShelfDb = 3.0 * clarityNorm;
+    configurePeakingBiquad(
+        out.claritySmoothCoeffs,
+        5200.0,
+        static_cast<double>(sampleRateHz_),
+        1.6,
+        smoothDipDb
+    );
+    configureHighShelfBiquad(
+        out.clarityAirCoeffs,
+        11000.0,
+        static_cast<double>(sampleRateHz_),
+        0.7,
+        airShelfDb
+    );
+    if (clarityNorm > 0.0 && sampleRateHz_ >= 24000) {
+        configureHighPassBiquad(
+            out.airExciterHpCoeffs,
+            7000.0,
+            static_cast<double>(sampleRateHz_),
+            0.70710678
+        );
+        out.airExciterMix = 0.075 * clarityNorm;
+    } else {
+        out.airExciterHpCoeffs.active = false;
+        out.airExciterMix = 0.0;
+    }
+
     // Mid/Side spatial width + flat-magnitude all-pass ambience (no comb-filter notches)
     const double virtNorm = dspEnabled_ ? (static_cast<double>(virtualizerStrength_) / 1000.0) : 0.0;
-    stereoWidth_ = 1.0 + (0.45 * virtNorm);
-    virtualizerMix_ = 0.12 * virtNorm;
+    out.applyVirtualizer = (channelCount_ >= 2) && (virtualizerStrength_ > 0) && dspEnabled_;
+    out.stereoWidth = 1.0 + (0.45 * virtNorm);
+    out.virtualizerMix = 0.12 * virtNorm;
 
-    // Gentle preamp headroom compensation to keep boosts clean and unclipped
-    const double totalBoostEstimate = std::max(0.0, maxPositiveGain * 0.35 + bassGainDb * 0.30);
-    preampLinear_ = std::pow(10.0, -totalBoostEstimate / 20.0);
+    // Preserve full unity 1.0 (0 dB) headroom for gentle EQ curves so Hi-Res tracks never sound faded.
+    // Only apply subtle auto-trim when cumulative positive boost exceeds 4.0 dB.
+    const double totalBoostEstimate = std::max(
+        0.0,
+        maxPositiveGain * 0.35 + bassGainDb * 0.30 + airShelfDb * 0.35
+    );
+    const double excessBoostDb = std::max(0.0, totalBoostEstimate - 4.0);
+    out.preampLinear = (excessBoostDb > 0.0) ? std::pow(10.0, -excessBoostDb / 20.0) : 1.0;
 
-    const bool active = dspEnabled_ &&
-        (anyBandNonZero || bassBoostStrength_ > 0 || virtualizerStrength_ > 0);
-    processingActive_.store(active, std::memory_order_release);
+    out.active = dspEnabled_ &&
+        (anyBandNonZero || bassBoostStrength_ > 0 || virtualizerStrength_ > 0 || hiResClarityStrength_ > 0);
+}
+
+void AetherDspEngine::resetAudioThreadState() {
+    for (auto& st : eqStates_) {
+        st.reset();
+    }
+    bassShelfState_.reset();
+    claritySmoothState_.reset();
+    clarityAirState_.reset();
+    airExciterHpState_.reset();
+    sideApZ1_ = 0.0;
 }
 
 void AetherDspEngine::configurePeakingBiquad(
-    BiquadFilter& filter,
+    BiquadCoeffs& coeffs,
     double freqHz,
     double sampleRateHz,
     double q,
     double gainDb
 ) {
     if (std::abs(gainDb) <= 0.05 || freqHz >= sampleRateHz * 0.45) {
-        filter.b0 = 1.0;
-        filter.b1 = 0.0;
-        filter.b2 = 0.0;
-        filter.a1 = 0.0;
-        filter.a2 = 0.0;
-        filter.active = false;
+        coeffs = BiquadCoeffs{};
         return;
     }
 
@@ -232,28 +286,23 @@ void AetherDspEngine::configurePeakingBiquad(
     const double a1 = -2.0 * cosW0;
     const double a2 = 1.0 - alpha / A;
 
-    filter.b0 = b0 / a0;
-    filter.b1 = b1 / a0;
-    filter.b2 = b2 / a0;
-    filter.a1 = a1 / a0;
-    filter.a2 = a2 / a0;
-    filter.active = true;
+    coeffs.b0 = b0 / a0;
+    coeffs.b1 = b1 / a0;
+    coeffs.b2 = b2 / a0;
+    coeffs.a1 = a1 / a0;
+    coeffs.a2 = a2 / a0;
+    coeffs.active = true;
 }
 
 void AetherDspEngine::configureLowShelfBiquad(
-    BiquadFilter& filter,
+    BiquadCoeffs& coeffs,
     double freqHz,
     double sampleRateHz,
     double slope,
     double gainDb
 ) {
     if (std::abs(gainDb) <= 0.05 || freqHz >= sampleRateHz * 0.45) {
-        filter.b0 = 1.0;
-        filter.b1 = 0.0;
-        filter.b2 = 0.0;
-        filter.a1 = 0.0;
-        filter.a2 = 0.0;
-        filter.active = false;
+        coeffs = BiquadCoeffs{};
         return;
     }
 
@@ -271,12 +320,77 @@ void AetherDspEngine::configureLowShelfBiquad(
     const double a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cosW0);
     const double a2 = (A + 1.0) + (A - 1.0) * cosW0 - 2.0 * sqrtA * alpha;
 
-    filter.b0 = b0 / a0;
-    filter.b1 = b1 / a0;
-    filter.b2 = b2 / a0;
-    filter.a1 = a1 / a0;
-    filter.a2 = a2 / a0;
-    filter.active = true;
+    coeffs.b0 = b0 / a0;
+    coeffs.b1 = b1 / a0;
+    coeffs.b2 = b2 / a0;
+    coeffs.a1 = a1 / a0;
+    coeffs.a2 = a2 / a0;
+    coeffs.active = true;
+}
+
+void AetherDspEngine::configureHighShelfBiquad(
+    BiquadCoeffs& coeffs,
+    double freqHz,
+    double sampleRateHz,
+    double slope,
+    double gainDb
+) {
+    if (std::abs(gainDb) <= 0.05 || freqHz >= sampleRateHz * 0.45) {
+        coeffs = BiquadCoeffs{};
+        return;
+    }
+
+    const double A = std::pow(10.0, gainDb / 40.0);
+    const double w0 = 2.0 * kPi * (freqHz / sampleRateHz);
+    const double cosW0 = std::cos(w0);
+    const double sinW0 = std::sin(w0);
+    const double sqrtA = std::sqrt(A);
+    const double alpha = (sinW0 / 2.0) * std::sqrt((A + 1.0 / A) * (1.0 / slope - 1.0) + 2.0);
+
+    const double b0 = A * ((A + 1.0) + (A - 1.0) * cosW0 + 2.0 * sqrtA * alpha);
+    const double b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cosW0);
+    const double b2 = A * ((A + 1.0) + (A - 1.0) * cosW0 - 2.0 * sqrtA * alpha);
+    const double a0 = (A + 1.0) - (A - 1.0) * cosW0 + 2.0 * sqrtA * alpha;
+    const double a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cosW0);
+    const double a2 = (A + 1.0) - (A - 1.0) * cosW0 - 2.0 * sqrtA * alpha;
+
+    coeffs.b0 = b0 / a0;
+    coeffs.b1 = b1 / a0;
+    coeffs.b2 = b2 / a0;
+    coeffs.a1 = a1 / a0;
+    coeffs.a2 = a2 / a0;
+    coeffs.active = true;
+}
+
+void AetherDspEngine::configureHighPassBiquad(
+    BiquadCoeffs& coeffs,
+    double freqHz,
+    double sampleRateHz,
+    double q
+) {
+    if (freqHz >= sampleRateHz * 0.45) {
+        coeffs = BiquadCoeffs{};
+        return;
+    }
+
+    const double w0 = 2.0 * kPi * (freqHz / sampleRateHz);
+    const double cosW0 = std::cos(w0);
+    const double sinW0 = std::sin(w0);
+    const double alpha = sinW0 / (2.0 * q);
+
+    const double b0 = (1.0 + cosW0) * 0.5;
+    const double b1 = -(1.0 + cosW0);
+    const double b2 = (1.0 + cosW0) * 0.5;
+    const double a0 = 1.0 + alpha;
+    const double a1 = -2.0 * cosW0;
+    const double a2 = 1.0 - alpha;
+
+    coeffs.b0 = b0 / a0;
+    coeffs.b1 = b1 / a0;
+    coeffs.b2 = b2 / a0;
+    coeffs.a1 = a1 / a0;
+    coeffs.a2 = a2 / a0;
+    coeffs.active = true;
 }
 
 void AetherDspEngine::processFrames(
@@ -288,34 +402,67 @@ void AetherDspEngine::processFrames(
         return;
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    const int32_t bps = bytesPerSample(encoding_);
-    const int32_t frameBytes = bps * channelCount_;
+    // Wait-free seqlock read: tries twice to capture a fresh snapshot; if a writer is
+    // mid-update at this exact instant, reuses lastGoodSnapshot_ immediately (zero spin/block).
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const uint64_t seqBefore = snapshotSeq_.load(std::memory_order_acquire);
+        if ((seqBefore & 1ULL) != 0ULL) {
+            break;
+        }
+        ParamSnapshot candidate = snapshot_;
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const uint64_t seqAfter = snapshotSeq_.load(std::memory_order_relaxed);
+        if (seqBefore == seqAfter) {
+            lastGoodSnapshot_ = candidate;
+            break;
+        }
+    }
+    const ParamSnapshot& snap = lastGoodSnapshot_;
+
+    const uint64_t currentGen = resetGeneration_.load(std::memory_order_acquire);
+    if (currentGen != lastSeenResetGeneration_) {
+        lastSeenResetGeneration_ = currentGen;
+        resetAudioThreadState();
+    }
+
+    const int32_t bps = bytesPerSample(snap.encoding);
+    const int32_t frameBytes = bps * snap.channelCount;
 
     // True bit-exact bypass: direct memory copy with zero mathematical modification
-    if (!processingActive_.load(std::memory_order_relaxed)) {
+    if (!snap.active) {
         std::memcpy(output, input, static_cast<size_t>(frameCount) * static_cast<size_t>(frameBytes));
         return;
     }
 
     double frameSamples[kMaxChannels]{};
-    const bool applyVirtualizer = (channelCount_ >= 2) && (virtualizerStrength_ > 0);
+    const bool applyVirtualizer = snap.applyVirtualizer;
+    const bool applyAirExciter = snap.airExciterHpCoeffs.active && (snap.airExciterMix > 0.0);
     constexpr double kAllPassG = 0.65;
 
     for (int32_t frame = 0; frame < frameCount; ++frame) {
         const uint8_t* inFrame = input + static_cast<size_t>(frame) * static_cast<size_t>(frameBytes);
         uint8_t* outFrame = output + static_cast<size_t>(frame) * static_cast<size_t>(frameBytes);
 
-        for (int32_t ch = 0; ch < channelCount_; ++ch) {
-            double x = readNormalizedSample(inFrame + static_cast<size_t>(ch) * bps, encoding_) * preampLinear_;
+        for (int32_t ch = 0; ch < snap.channelCount; ++ch) {
+            double x = readNormalizedSample(inFrame + static_cast<size_t>(ch) * bps, snap.encoding) * snap.preampLinear;
 
             // 10-band cascaded RBJ peaking EQ
             for (int band = 0; band < kNumEqBands; ++band) {
-                x = eqFilters_[band].processSample(x, ch);
+                x = eqStates_[band].processSample(snap.eqCoeffs[band], x, ch);
             }
 
             // Low-shelf Bass Boost
-            x = bassShelfFilter_.processSample(x, ch);
+            x = bassShelfState_.processSample(snap.bassShelfCoeffs, x, ch);
+
+            // Walkman-inspired Hi-Res Clarity: smooth 5.2 kHz harshness dip + 11.5 kHz silk air shelf
+            x = claritySmoothState_.processSample(snap.claritySmoothCoeffs, x, ch);
+            x = clarityAirState_.processSample(snap.clarityAirCoeffs, x, ch);
+            if (applyAirExciter) {
+                // Zero-DC upward micro-detail lift on >7 kHz band for silky crispness
+                const double hf = airExciterHpState_.processSample(snap.airExciterHpCoeffs, x, ch);
+                x += std::tanh(hf * 2.4) * snap.airExciterMix;
+            }
+
             frameSamples[ch] = x;
         }
 
@@ -329,14 +476,14 @@ void AetherDspEngine::processFrames(
             const double apSide = kAllPassG * side + sideApZ1_;
             sideApZ1_ = side - kAllPassG * apSide;
 
-            const double widenedSide = (side * stereoWidth_) + (apSide * virtualizerMix_);
+            const double widenedSide = (side * snap.stereoWidth) + (apSide * snap.virtualizerMix);
             frameSamples[0] = mid + widenedSide;
             frameSamples[1] = mid - widenedSide;
         }
 
-        for (int32_t ch = 0; ch < channelCount_; ++ch) {
+        for (int32_t ch = 0; ch < snap.channelCount; ++ch) {
             const double outSample = softLimit(frameSamples[ch]);
-            writeNormalizedSample(outFrame + static_cast<size_t>(ch) * bps, encoding_, outSample);
+            writeNormalizedSample(outFrame + static_cast<size_t>(ch) * bps, snap.encoding, outSample);
         }
     }
 }

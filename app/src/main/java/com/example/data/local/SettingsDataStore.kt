@@ -28,14 +28,18 @@ class SettingsDataStore(private val context: Context) {
         val BAND_LEVELS_JSON = stringPreferencesKey("band_levels_json")
         val BASS_BOOST = intPreferencesKey("bass_boost_strength")
         val VIRTUALIZER = intPreferencesKey("virtualizer_strength")
+        val HI_RES_CLARITY = intPreferencesKey("hi_res_clarity_strength")
         val CUSTOM_PRESETS_JSON = stringPreferencesKey("custom_presets_json")
         val WIFI_ONLY_HI_RES_WARN = booleanPreferencesKey("wifi_only_hires_warn")
     }
 
     val equalizerStateFlow: Flow<EqualizerState> = context.dataStore.data.map { prefs ->
+        val defaultPreset = BuiltInEqPresets.walkmanSilk
+        val savedPresetId = prefs[Keys.SELECTED_PRESET_ID]
         val bandLevels = prefs[Keys.BAND_LEVELS_JSON]?.let { raw ->
             runCatching { json.decodeFromString<List<Float>>(raw) }.getOrNull()
-        }?.takeIf { it.size == 10 } ?: List(10) { 0f }
+        }?.takeIf { it.size == 10 }
+            ?: if (savedPresetId == null) defaultPreset.bandLevelsDb else List(10) { 0f }
 
         val customPresets = prefs[Keys.CUSTOM_PRESETS_JSON]?.let { raw ->
             runCatching { json.decodeFromString<List<EqualizerPreset>>(raw) }.getOrNull()
@@ -43,10 +47,14 @@ class SettingsDataStore(private val context: Context) {
 
         EqualizerState(
             isDspEnabled = prefs[Keys.DSP_ENABLED] ?: true,
-            selectedPresetId = prefs[Keys.SELECTED_PRESET_ID] ?: BuiltInEqPresets.flat.id,
+            selectedPresetId = savedPresetId ?: defaultPreset.id,
             bandLevelsDb = bandLevels,
-            bassBoostStrength = prefs[Keys.BASS_BOOST] ?: 0,
-            virtualizerStrength = prefs[Keys.VIRTUALIZER] ?: 0,
+            bassBoostStrength = prefs[Keys.BASS_BOOST]
+                ?: if (savedPresetId == null) defaultPreset.bassBoost else 0,
+            virtualizerStrength = prefs[Keys.VIRTUALIZER]
+                ?: if (savedPresetId == null) defaultPreset.virtualizer else 0,
+            hiResClarityStrength = prefs[Keys.HI_RES_CLARITY]
+                ?: if (savedPresetId == null) defaultPreset.hiResClarity else 0,
             customPresets = customPresets
         )
     }
@@ -60,7 +68,8 @@ class SettingsDataStore(private val context: Context) {
         selectedPresetId: String,
         bandLevelsDb: List<Float>,
         bassBoostStrength: Int,
-        virtualizerStrength: Int
+        virtualizerStrength: Int,
+        hiResClarityStrength: Int
     ) {
         context.dataStore.edit { prefs ->
             prefs[Keys.DSP_ENABLED] = isDspEnabled
@@ -68,6 +77,7 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.BAND_LEVELS_JSON] = json.encodeToString(bandLevelsDb)
             prefs[Keys.BASS_BOOST] = bassBoostStrength.coerceIn(0, 1000)
             prefs[Keys.VIRTUALIZER] = virtualizerStrength.coerceIn(0, 1000)
+            prefs[Keys.HI_RES_CLARITY] = hiResClarityStrength.coerceIn(0, 1000)
         }
     }
 

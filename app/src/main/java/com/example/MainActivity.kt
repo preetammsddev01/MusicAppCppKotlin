@@ -17,7 +17,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -83,8 +88,10 @@ import com.example.ui.screens.NowPlayingOverlay
 import com.example.ui.screens.SearchScreen
 import com.example.ui.theme.AetherAudioTheme
 import com.example.ui.theme.ErrorCoral
+import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.StudioConsole
+import com.example.ui.theme.VelvetGlowIndigo
 import com.example.ui.viewmodel.AppViewModelFactory
 import com.example.ui.viewmodel.EqualizerViewModel
 import com.example.ui.viewmodel.HomeViewModel
@@ -110,8 +117,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
         )
         val app = application as AetherAudioApp
         val factory = AppViewModelFactory(app)
@@ -220,19 +233,52 @@ private fun AetherAudioConsumerShell(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFFEDF0F5),
+                        ObsidianBg,
+                        Color(0xFFDCE2EA)
+                    )
+                )
+            )
+            .drawBehind {
+                // Single airy frosted glass top sheen (minimal, clean, zero clutter)
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            VelvetGlowIndigo.copy(alpha = 0.52f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.22f, size.height * 0.04f),
+                        radius = size.maxDimension * 0.72f
+                    )
+                )
+            }
+    ) {
         val useNavigationRail = maxWidth >= 600.dp
 
         Scaffold(
-            containerColor = ObsidianBg,
+            containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0)
         ) { _ ->
             Row(modifier = Modifier.fillMaxSize()) {
                 if (useNavigationRail) {
                     NavigationRail(
-                        containerColor = StudioConsole,
+                        containerColor = Color.White.copy(alpha = 0.72f),
                         modifier = Modifier
                             .fillMaxHeight()
+                            .drawBehind {
+                                drawLine(
+                                    color = HairlineBorder.copy(alpha = 0.85f),
+                                    start = Offset(size.width, 0f),
+                                    end = Offset(size.width, size.height),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                            }
                             .statusBarsPadding()
                             .navigationBarsPadding()
                     ) {
@@ -246,7 +292,9 @@ private fun AetherAudioConsumerShell(
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                 ),
                                 modifier = Modifier.testTag(dest.testTag)
                             )
@@ -306,6 +354,9 @@ private fun AetherAudioConsumerShell(
 
                             composable<SearchRoute> {
                                 val searchState by searchViewModel.uiState.collectAsStateWithLifecycle()
+                                LaunchedEffect(Unit) {
+                                    searchViewModel.ensureAlbumsMetadataScan()
+                                }
                                 val addToPlaylist = remember {
                                     { track: TrackEntity -> playlistTargetTrack = track }
                                 }
@@ -362,6 +413,7 @@ private fun AetherAudioConsumerShell(
                                     onBandGainChange = equalizerViewModel::updateBandGain,
                                     onBassBoostChange = equalizerViewModel::updateBassBoost,
                                     onVirtualizerChange = equalizerViewModel::updateVirtualizer,
+                                    onHiResClarityChange = equalizerViewModel::updateHiResClarity,
                                     onResetFlat = equalizerViewModel::resetToFlat,
                                     onSaveCustomPreset = equalizerViewModel::saveCustomPreset,
                                     onDeleteCustomPreset = equalizerViewModel::deleteCustomPreset,
@@ -441,8 +493,16 @@ private fun AetherAudioConsumerShell(
                             }
 
                             NavigationBar(
-                                containerColor = StudioConsole,
-                                windowInsets = WindowInsets(0)
+                                containerColor = Color.White.copy(alpha = 0.72f),
+                                windowInsets = WindowInsets(0),
+                                modifier = Modifier.drawBehind {
+                                    drawLine(
+                                        color = HairlineBorder.copy(alpha = 0.85f),
+                                        start = Offset(0f, 0f),
+                                        end = Offset(size.width, 0f),
+                                        strokeWidth = 1.dp.toPx()
+                                    )
+                                }
                             ) {
                                 ConsumerDestination.entries.forEach { dest ->
                                     val selected = currentDestination?.hasRoute(dest.route::class) == true
@@ -454,7 +514,7 @@ private fun AetherAudioConsumerShell(
                                         colors = NavigationBarItemDefaults.colors(
                                             selectedIconColor = MaterialTheme.colorScheme.primary,
                                             selectedTextColor = MaterialTheme.colorScheme.primary,
-                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                                             unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                         ),

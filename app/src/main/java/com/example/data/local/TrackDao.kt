@@ -37,6 +37,9 @@ interface TrackDao {
     @Query("DELETE FROM tracks")
     suspend fun deleteAllTracks()
 
+    @Query("DELETE FROM tracks WHERE streamUrl NOT LIKE :urlPattern")
+    suspend fun deleteTracksNotMatchingStreamUrlPattern(urlPattern: String): Int
+
     @Query("UPDATE tracks SET isLiked = :liked, likedAt = :likedAt WHERE id = :trackId")
     suspend fun setLiked(trackId: String, liked: Boolean, likedAt: Long)
 

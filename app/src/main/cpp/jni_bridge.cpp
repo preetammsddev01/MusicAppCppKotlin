@@ -67,7 +67,8 @@ Java_com_example_audio_NativeDspBridge_nativeUpdateParameters(
     jboolean enabled,
     jfloatArray bandGainsDb,
     jint bassBoostStrength,
-    jint virtualizerStrength
+    jint virtualizerStrength,
+    jint hiResClarityStrength
 ) {
     auto* engine = fromHandle(handle);
     if (engine == nullptr || bandGainsDb == nullptr) return;
@@ -80,7 +81,8 @@ Java_com_example_audio_NativeDspBridge_nativeUpdateParameters(
             gains,
             len,
             bassBoostStrength,
-            virtualizerStrength
+            virtualizerStrength,
+            hiResClarityStrength
         );
         env->ReleaseFloatArrayElements(bandGainsDb, gains, JNI_ABORT);
     }

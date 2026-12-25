@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/aether_icon_foreground_1795630782228"
+        android:drawable="@drawable/aether_vinyl_icon_1798213849342"
         android:gravity="center" />
 </layer-list>

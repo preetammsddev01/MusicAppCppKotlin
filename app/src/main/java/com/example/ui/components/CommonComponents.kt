@@ -74,9 +74,13 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.PlaylistWithTracks
 import com.example.data.model.TrackEntity
+import com.example.ui.theme.ElevatedRack
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassCardElevated
+import com.example.ui.theme.GlassCardFill
+import com.example.ui.theme.GlassHighlightBorder
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.LosslessCyan
-import com.example.ui.theme.StudioConsole
 import com.example.ui.theme.TelemetryTextStyle
 import com.example.ui.theme.TonalRack
 import com.example.ui.theme.VerifiedEmerald
@@ -108,7 +112,7 @@ fun AlbumArtworkImage(
         modifier = modifier
             .clip(shape)
             .background(TonalRack)
-            .border(1.dp, HairlineBorder, shape)
+            .border(1.dp, GlassBorder, shape)
     ) {
         if (artUrl.isNullOrBlank()) {
             Image(
@@ -226,16 +230,17 @@ fun TrackListRow(
     onAddToPlaylist: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val borderColor = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else HairlineBorder
-    val containerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f) else StudioConsole
+    val borderColor = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else GlassBorder
+    val containerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f) else GlassCardFill
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("track_row_${track.id}")
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = containerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, borderColor)
     ) {
         Row(
@@ -342,10 +347,11 @@ fun MiniPlayerBar(
             .padding(horizontal = 10.dp, vertical = 6.dp)
             .testTag("mini_player_bar")
             .clickable(onClick = onExpand),
-        shape = RoundedCornerShape(16.dp),
-        color = StudioConsole,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-        tonalElevation = 6.dp
+        shape = RoundedCornerShape(18.dp),
+        color = GlassCardElevated,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, GlassHighlightBorder),
+        tonalElevation = 2.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             MiniPlayerProgressIndicator(
@@ -504,7 +510,8 @@ fun AddToPlaylistBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = StudioConsole,
+        containerColor = ElevatedRack,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         contentWindowInsets = { WindowInsets(0) }
     ) {
         Column(
@@ -568,8 +575,8 @@ fun AddToPlaylistBottomSheet(
                     items(playlists, key = { it.playlist.id }) { item ->
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = TonalRack,
-                            border = BorderStroke(1.dp, HairlineBorder),
+                            color = GlassCardFill,
+                            border = BorderStroke(1.dp, GlassBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {

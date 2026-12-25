@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -55,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,10 +67,13 @@ import com.example.data.model.TrackEntity
 import com.example.ui.components.AlbumArtworkImage
 import com.example.ui.components.HiResFormatBadge
 import com.example.ui.components.TrackListRow
+import com.example.ui.theme.ElevatedRack
 import com.example.ui.theme.ErrorCoral
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassCardFill
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.LosslessCyan
-import com.example.ui.theme.StudioConsole
+import com.example.ui.theme.TelemetryTextStyle
 import com.example.ui.theme.TonalRack
 import com.example.ui.theme.VerifiedEmerald
 import com.example.ui.viewmodel.LibraryDetailView
@@ -166,18 +171,54 @@ fun LibraryScreen(
                         onClick = { onSelectTab(tab) },
                         label = { Text(tab.label) },
                         colors = FilterChipDefaults.filterChipColors(
-                            containerColor = StudioConsole,
+                            containerColor = GlassCardFill,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedLabelColor = MaterialTheme.colorScheme.primary
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = selected,
-                            borderColor = HairlineBorder,
-                            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                            borderColor = HairlineBorder.copy(alpha = 0.7f),
+                            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                         ),
                         modifier = Modifier.testTag("library_tab_${tab.name.lowercase()}")
                     )
+                }
+            }
+
+            if ((uiState.activeTab == LibraryTab.ALBUMS || uiState.activeTab == LibraryTab.ARTISTS) &&
+                (uiState.metadataScan.isScanning || !uiState.metadataScan.statusMessage.isNullOrBlank())
+            ) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = GlassCardFill,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = BorderStroke(1.dp, LosslessCyan.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (uiState.metadataScan.isScanning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = LosslessCyan
+                            )
+                        }
+                        Text(
+                            text = uiState.metadataScan.statusMessage
+                                ?: "Reading embedded album & artist tags · ${uiState.metadataScan.scannedCount}/${uiState.metadataScan.totalCount}",
+                            style = TelemetryTextStyle,
+                            color = LosslessCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -193,8 +234,9 @@ fun LibraryScreen(
                         item(key = "liked_songs_pinned") {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = StudioConsole,
-                                border = BorderStroke(1.dp, VerifiedEmerald.copy(alpha = 0.4f)),
+                                color = GlassCardFill,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                border = BorderStroke(1.dp, VerifiedEmerald.copy(alpha = 0.45f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("liked_songs_card")
@@ -218,7 +260,7 @@ fun LibraryScreen(
                                         Icon(
                                             imageVector = Icons.Filled.Favorite,
                                             contentDescription = null,
-                                            tint = StudioConsole,
+                                            tint = Color.White,
                                             modifier = Modifier.size(26.dp)
                                         )
                                     }
@@ -241,8 +283,9 @@ fun LibraryScreen(
                         item(key = "recently_played_pinned") {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = StudioConsole,
-                                border = BorderStroke(1.dp, HairlineBorder),
+                                color = GlassCardFill,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                border = BorderStroke(1.dp, GlassBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("recently_played_card")
@@ -285,8 +328,9 @@ fun LibraryScreen(
                         items(uiState.playlists, key = { it.playlist.id }) { pl ->
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = StudioConsole,
-                                border = BorderStroke(1.dp, HairlineBorder),
+                                color = GlassCardFill,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                border = BorderStroke(1.dp, GlassBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("playlist_card_${pl.playlist.id}")
@@ -363,56 +407,75 @@ fun LibraryScreen(
                 }
 
                 LibraryTab.ALBUMS -> {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 150.dp),
-                        contentPadding = PaddingValues(bottom = bottomContentPadding.calculateBottomPadding() + 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(uiState.albums, key = { it.name }) { album ->
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = StudioConsole,
-                                border = BorderStroke(1.dp, HairlineBorder),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onOpenDetail(LibraryDetailView.AlbumDetail(album.name)) }
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Box {
-                                        AlbumArtworkImage(
-                                            artUrl = album.artUrl,
-                                            contentDescription = album.name,
-                                            cornerRadius = 10.dp,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(138.dp)
-                                        )
-                                        if (album.hasHiRes) {
-                                            HiResFormatBadge(
-                                                label = "HI-RES",
-                                                isHiRes = true,
+                    if (uiState.albums.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = bottomContentPadding.calculateBottomPadding()),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (uiState.metadataScan.isScanning) "Organizing albums..."
+                                else "Albums will appear here once your catalog loads.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 150.dp),
+                            contentPadding = PaddingValues(bottom = bottomContentPadding.calculateBottomPadding() + 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(uiState.albums, key = { it.name }) { album ->
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = GlassCardFill,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    border = BorderStroke(1.dp, GlassBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenDetail(LibraryDetailView.AlbumDetail(album.name)) }
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Box {
+                                            AlbumArtworkImage(
+                                                artUrl = album.artUrl,
+                                                contentDescription = album.name,
+                                                cornerRadius = 12.dp,
                                                 modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(6.dp)
+                                                    .fillMaxWidth()
+                                                    .height(138.dp)
                                             )
+                                            if (album.hasHiRes) {
+                                                HiResFormatBadge(
+                                                    label = "HI-RES",
+                                                    isHiRes = true,
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(6.dp)
+                                                )
+                                            }
                                         }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(
+                                            text = album.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val countLabel = if (album.tracks.size == 1) "1 track" else "${album.tracks.size} tracks"
+                                        Text(
+                                            text = "${album.artist} · $countLabel",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Text(
-                                        text = album.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = album.artist,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
                                 }
                             }
                         }
@@ -420,38 +483,63 @@ fun LibraryScreen(
                 }
 
                 LibraryTab.ARTISTS -> {
-                    LazyColumn(
-                        contentPadding = PaddingValues(bottom = bottomContentPadding.calculateBottomPadding() + 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(uiState.artists, key = { it.name }) { artist ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = StudioConsole,
-                                border = BorderStroke(1.dp, HairlineBorder),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onOpenDetail(LibraryDetailView.ArtistDetail(artist.name)) }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                    if (uiState.artists.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = bottomContentPadding.calculateBottomPadding()),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (uiState.metadataScan.isScanning) "Organizing artists..."
+                                else "Artists will appear here once your catalog loads.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(bottom = bottomContentPadding.calculateBottomPadding() + 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(uiState.artists, key = { it.name }) { artist ->
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = GlassCardFill,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    border = BorderStroke(1.dp, GlassBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenDetail(LibraryDetailView.ArtistDetail(artist.name)) }
                                 ) {
-                                    AlbumArtworkImage(
-                                        artUrl = artist.artUrl,
-                                        contentDescription = artist.name,
-                                        cornerRadius = 25.dp,
-                                        modifier = Modifier.size(50.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(artist.name, style = MaterialTheme.typography.titleMedium)
-                                        Text(
-                                            text = "${artist.albumCount} albums · ${artist.trackCount} tracks",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AlbumArtworkImage(
+                                            artUrl = artist.artUrl,
+                                            contentDescription = artist.name,
+                                            cornerRadius = 25.dp,
+                                            modifier = Modifier.size(50.dp)
                                         )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = artist.name,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val albumLabel = if (artist.albumCount == 1) "1 album" else "${artist.albumCount} albums"
+                                            val trackLabel = if (artist.trackCount == 1) "1 track" else "${artist.trackCount} tracks"
+                                            Text(
+                                                text = "$albumLabel · $trackLabel",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -465,7 +553,9 @@ fun LibraryScreen(
     if (showCreateDialog) {
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
-            containerColor = StudioConsole,
+            containerColor = ElevatedRack,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("Create Playlist") },
             text = {
                 OutlinedTextField(
@@ -498,7 +588,9 @@ fun LibraryScreen(
     renamingPlaylist?.let { target ->
         AlertDialog(
             onDismissRequest = { renamingPlaylist = null },
-            containerColor = StudioConsole,
+            containerColor = ElevatedRack,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("Rename Playlist") },
             text = {
                 OutlinedTextField(

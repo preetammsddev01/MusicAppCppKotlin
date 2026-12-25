@@ -19,6 +19,7 @@ import com.example.audio.EphemeralAudioCacheManager
 import com.example.audio.TempPrepStatus
 import com.example.data.model.TrackEntity
 import com.example.data.remote.InvalidAudioStreamException
+import com.example.data.remote.MegaCloudClient
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,7 +48,8 @@ data class ControllerSnapshot(
 
 class PlaybackController(
     private val context: Context,
-    private val cacheManager: EphemeralAudioCacheManager
+    private val cacheManager: EphemeralAudioCacheManager,
+    private val onLocalAudioPrepared: ((TrackEntity, String) -> Unit)? = null
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -58,6 +60,7 @@ class PlaybackController(
     private var switchTrackJob: Job? = null
     private var activeQueueTracks: List<TrackEntity> = emptyList()
     private var suppressAutoTransitionGuard = false
+    private var lastPrefetchedForTrackId: String? = null
     private var optimisticIsPlaying: Boolean? = null
     private var optimisticUntilElapsedMs: Long = 0L
 
@@ -79,10 +82,16 @@ class PlaybackController(
                 val controller = mediaController ?: return
                 val idx = controller.currentMediaItemIndex
                 val track = activeQueueTracks.getOrNull(idx)
-                val alreadyReadyLocally = uriScheme == "file" ||
-                    (track != null && cacheManager.getReadyUri(track.id) != null)
-                if (!alreadyReadyLocally && idx in activeQueueTracks.indices) {
+                val streamableDirectly = uriScheme == "file" ||
+                    uriScheme == "mega" ||
+                    (track != null && (
+                        cacheManager.getReadyUri(track.id) != null ||
+                            MegaCloudClient.isMegaTrackUri(track.streamUrl)
+                        ))
+                if (!streamableDirectly && idx in activeQueueTracks.indices) {
                     prepareAndSwitchToIndex(idx)
+                } else {
+                    lastPrefetchedForTrackId = null
                 }
             }
         }
@@ -136,10 +145,65 @@ class PlaybackController(
         prepareSessionJob?.cancel()
         switchTrackJob?.cancel()
         cacheManager.cancelQueuePreparation()
+        lastPrefetchedForTrackId = null
         connect()
+
+        val readyLocalUri = cacheManager.getReadyUri(startTrack.id)
+        val canStreamImmediately = readyLocalUri != null ||
+            MegaCloudClient.isMegaTrackUri(startTrack.streamUrl)
 
         _positionMs.value = 0L
         optimisticIsPlaying = null
+
+        if (canStreamImmediately) {
+            if (readyLocalUri != null) {
+                onLocalAudioPrepared?.invoke(startTrack, readyLocalUri)
+            }
+            _snapshot.value = _snapshot.value.copy(
+                currentMediaId = startTrack.id,
+                queueMediaIds = tracks.map { it.id },
+                currentQueueIndex = safeIndex,
+                isPlaying = false,
+                isBuffering = true,
+                isPreparingAudio = false,
+                prepStatusMessage = null,
+                durationMs = startTrack.durationMs,
+                errorMessage = null
+            )
+
+            prepareSessionJob = scope.launch {
+                val controller = awaitController() ?: run {
+                    _snapshot.value = _snapshot.value.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        isPreparingAudio = false,
+                        prepStatusMessage = null,
+                        errorMessage = "Playback service unavailable."
+                    )
+                    return@launch
+                }
+
+                val mediaItems = tracks.mapIndexed { idx, track ->
+                    val resolvedUri = if (idx == safeIndex && readyLocalUri != null) {
+                        readyLocalUri
+                    } else {
+                        cacheManager.getReadyUri(track.id) ?: track.streamUrl
+                    }
+                    track.toMediaItem(resolvedUri)
+                }
+
+                suppressAutoTransitionGuard = true
+                try {
+                    controller.setMediaItems(mediaItems, safeIndex, 0L)
+                    controller.prepare()
+                    controller.play()
+                } finally {
+                    suppressAutoTransitionGuard = false
+                }
+            }
+            return
+        }
+
         _snapshot.value = _snapshot.value.copy(
             currentMediaId = startTrack.id,
             queueMediaIds = tracks.map { it.id },
@@ -153,7 +217,7 @@ class PlaybackController(
         )
 
         prepareSessionJob = scope.launch {
-            val firstResult = cacheManager.prepareTrack(startTrack)
+            val firstResult = cacheManager.prepareTrack(startTrack, lowPriority = false)
             if (firstResult.status != TempPrepStatus.READY || firstResult.localUri == null) {
                 _snapshot.value = _snapshot.value.copy(
                     isPlaying = false,
@@ -164,6 +228,7 @@ class PlaybackController(
                 )
                 return@launch
             }
+            onLocalAudioPrepared?.invoke(startTrack, firstResult.localUri)
 
             val controller = awaitController() ?: run {
                 _snapshot.value = _snapshot.value.copy(
@@ -198,11 +263,6 @@ class PlaybackController(
                 isPreparingAudio = false,
                 prepStatusMessage = null
             )
-
-            cacheManager.prepareQueueInBackground(tracks, safeIndex) { _, _, _ ->
-                // Local file URIs are resolved transparently by PlaybackService's ResolvingDataSource
-                // when ExoPlayer opens subsequent queue items, avoiding mid-playback timeline rebuilds.
-            }
         }
     }
 
@@ -283,16 +343,25 @@ class PlaybackController(
         val controller = mediaController ?: return
         val track = activeQueueTracks.getOrNull(targetIndex) ?: return
         val readyUri = cacheManager.getReadyUri(track.id)
+        val canStreamImmediately = readyUri != null ||
+            MegaCloudClient.isMegaTrackUri(track.streamUrl)
 
-        if (readyUri != null) {
+        cacheManager.cancelQueuePreparation()
+        lastPrefetchedForTrackId = null
+
+        if (canStreamImmediately) {
             switchTrackJob?.cancel()
+            val targetUri = readyUri ?: track.streamUrl
+            if (readyUri != null) {
+                onLocalAudioPrepared?.invoke(track, readyUri)
+            }
             suppressAutoTransitionGuard = true
             try {
                 val itemUri = if (targetIndex in 0 until controller.mediaItemCount) {
                     controller.getMediaItemAt(targetIndex).localConfiguration?.uri?.toString()
                 } else null
-                if (itemUri != readyUri && targetIndex in 0 until controller.mediaItemCount) {
-                    controller.replaceMediaItem(targetIndex, track.toMediaItem(readyUri))
+                if (itemUri != targetUri && targetIndex in 0 until controller.mediaItemCount) {
+                    controller.replaceMediaItem(targetIndex, track.toMediaItem(targetUri))
                 }
                 controller.seekToDefaultPosition(targetIndex)
                 if (controller.playbackState == Player.STATE_IDLE) {
@@ -303,8 +372,13 @@ class PlaybackController(
                 suppressAutoTransitionGuard = false
             }
             _snapshot.value = _snapshot.value.copy(
+                currentMediaId = track.id,
+                currentQueueIndex = targetIndex,
+                isBuffering = readyUri == null,
                 isPreparingAudio = false,
-                prepStatusMessage = null
+                prepStatusMessage = null,
+                durationMs = track.durationMs,
+                errorMessage = null
             )
             return
         }
@@ -322,7 +396,7 @@ class PlaybackController(
         )
 
         switchTrackJob = scope.launch {
-            val result = cacheManager.prepareTrack(track)
+            val result = cacheManager.prepareTrack(track, lowPriority = false)
             if (result.status != TempPrepStatus.READY || result.localUri == null) {
                 _snapshot.value = _snapshot.value.copy(
                     isPlaying = false,
@@ -333,6 +407,7 @@ class PlaybackController(
                 )
                 return@launch
             }
+            onLocalAudioPrepared?.invoke(track, result.localUri)
 
             val ctrl = mediaController ?: return@launch
             if (targetIndex in 0 until ctrl.mediaItemCount) {
@@ -468,6 +543,17 @@ class PlaybackController(
             repeatMode = player.repeatMode,
             errorMessage = if (actualIsPlaying) null else prev.errorMessage
         )
+
+        // Defer low-priority next-track prefetch until the active track is ready & playing smoothly.
+        if (actualIsPlaying &&
+            player.playbackState == Player.STATE_READY &&
+            currentId != null &&
+            currentId != lastPrefetchedForTrackId &&
+            currentIdx in activeQueueTracks.indices
+        ) {
+            lastPrefetchedForTrackId = currentId
+            cacheManager.prepareNextTrackInBackground(activeQueueTracks, currentIdx)
+        }
     }
 
     @OptIn(UnstableApi::class)

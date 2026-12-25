@@ -37,16 +37,24 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -54,8 +62,9 @@ import com.example.data.model.TrackEntity
 import com.example.ui.components.AlbumArtworkImage
 import com.example.ui.components.HiResFormatBadge
 import com.example.ui.components.TrackListRow
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassCardFill
 import com.example.ui.theme.HairlineBorder
-import com.example.ui.theme.StudioConsole
 import com.example.ui.theme.TelemetryTextStyle
 import com.example.ui.viewmodel.AlbumGroup
 import com.example.ui.viewmodel.ArtistGroup
@@ -84,6 +93,17 @@ fun SearchScreen(
         BackHandler { onOpenArtist(null) }
     }
 
+    // Own text & cursor selection synchronously on the main thread so async filtering
+    // on Dispatchers.Default never pulls the cursor backward while typing.
+    var searchFieldValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(uiState.query, TextRange(uiState.query.length)))
+    }
+    LaunchedEffect(uiState.query) {
+        if (uiState.query.isEmpty() && searchFieldValue.text.isNotEmpty()) {
+            searchFieldValue = TextFieldValue("")
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -100,8 +120,13 @@ fun SearchScreen(
         Spacer(modifier = Modifier.height(12.dp))
 
         OutlinedTextField(
-            value = uiState.query,
-            onValueChange = onQueryChange,
+            value = searchFieldValue,
+            onValueChange = { next ->
+                searchFieldValue = next
+                if (next.text != uiState.query) {
+                    onQueryChange(next.text)
+                }
+            },
             placeholder = {
                 Text(
                     text = stringResource(R.string.search_tracks_hint),
@@ -117,22 +142,32 @@ fun SearchScreen(
                 )
             },
             trailingIcon = {
-                if (uiState.query.isNotEmpty()) {
+                if (searchFieldValue.text.isNotEmpty()) {
                     IconButton(
-                        onClick = { onQueryChange("") },
+                        onClick = {
+                            searchFieldValue = TextFieldValue("")
+                            onQueryChange("")
+                        },
                         modifier = Modifier.testTag("search_clear_button")
                     ) {
-                        Icon(Icons.Filled.Clear, contentDescription = "Clear search")
+                        Icon(
+                            Icons.Filled.Clear,
+                            contentDescription = "Clear search",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = StudioConsole,
-                unfocusedContainerColor = StudioConsole,
+                focusedContainerColor = GlassCardFill,
+                unfocusedContainerColor = GlassCardFill,
+                focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                cursorColor = MaterialTheme.colorScheme.primary,
                 focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = HairlineBorder
+                unfocusedBorderColor = GlassBorder
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -163,7 +198,9 @@ fun SearchScreen(
                         Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
                     },
                     colors = FilterChipDefaults.filterChipColors(
-                        containerColor = StudioConsole,
+                        containerColor = GlassCardFill,
+                        labelColor = MaterialTheme.colorScheme.onSurface,
+                        iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         selectedLabelColor = MaterialTheme.colorScheme.primary,
                         selectedLeadingIconColor = MaterialTheme.colorScheme.primary
@@ -171,8 +208,8 @@ fun SearchScreen(
                     border = FilterChipDefaults.filterChipBorder(
                         enabled = true,
                         selected = selected,
-                        borderColor = HairlineBorder,
-                        selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                        borderColor = HairlineBorder.copy(alpha = 0.7f),
+                        selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                     ),
                     modifier = Modifier.testTag("search_filter_${filter.name.lowercase()}")
                 )
@@ -194,31 +231,101 @@ fun SearchScreen(
             }
         }
 
+        if ((uiState.selectedFilter == SearchFilter.ALBUMS || uiState.selectedFilter == SearchFilter.ARTISTS) &&
+            uiState.metadataScan.isScanning
+        ) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = GlassCardFill,
+                border = BorderStroke(1.dp, GlassBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(
+                        text = "Organizing library tags (${uiState.metadataScan.scannedCount}/${uiState.metadataScan.totalCount})...",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (uiState.metadataScan.totalCount > 0) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = {
+                                (uiState.metadataScan.scannedCount.toFloat() /
+                                    uiState.metadataScan.totalCount.toFloat()).coerceIn(0f, 1f)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.outlineVariant
+                        )
+                    }
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(10.dp))
 
         when {
             uiState.selectedFilter == SearchFilter.ALBUMS && uiState.selectedAlbumName == null -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 150.dp),
-                    contentPadding = PaddingValues(bottom = bottomContentPadding.calculateBottomPadding() + 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(uiState.matchingAlbums, key = { it.name }) { album ->
-                        SearchAlbumCard(album = album, onClick = { onOpenAlbum(album.name) })
+                if (uiState.matchingAlbums.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = when {
+                                searchFieldValue.text.isNotBlank() -> "No albums match \"${searchFieldValue.text}\""
+                                uiState.metadataScan.isScanning -> "Loading albums..."
+                                else -> "Albums will appear here once your catalog loads."
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 150.dp),
+                        contentPadding = PaddingValues(bottom = bottomContentPadding.calculateBottomPadding() + 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(uiState.matchingAlbums, key = { it.name }) { album ->
+                            SearchAlbumCard(album = album, onClick = { onOpenAlbum(album.name) })
+                        }
                     }
                 }
             }
 
             uiState.selectedFilter == SearchFilter.ARTISTS && uiState.selectedArtistName == null -> {
-                LazyColumn(
-                    contentPadding = PaddingValues(bottom = bottomContentPadding.calculateBottomPadding() + 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(uiState.matchingArtists, key = { it.name }) { artist ->
-                        SearchArtistRow(artist = artist, onClick = { onOpenArtist(artist.name) })
+                if (uiState.matchingArtists.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = when {
+                                searchFieldValue.text.isNotBlank() -> "No artists match \"${searchFieldValue.text}\""
+                                uiState.metadataScan.isScanning -> "Loading artists..."
+                                else -> "Artists will appear here once your catalog loads."
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(bottom = bottomContentPadding.calculateBottomPadding() + 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(uiState.matchingArtists, key = { it.name }) { artist ->
+                            SearchArtistRow(artist = artist, onClick = { onOpenArtist(artist.name) })
+                        }
                     }
                 }
             }
@@ -276,9 +383,10 @@ fun SearchScreen(
                                     ) {
                                         pair.forEach { genre ->
                                             Surface(
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = StudioConsole,
-                                                border = BorderStroke(1.dp, HairlineBorder),
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = GlassCardFill,
+                                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                                border = BorderStroke(1.dp, GlassBorder),
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .clickable { onSelectGenre(genre) }
@@ -286,6 +394,7 @@ fun SearchScreen(
                                                 Text(
                                                     text = genre,
                                                     style = MaterialTheme.typography.titleSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
                                                     modifier = Modifier.padding(14.dp)
                                                 )
                                             }
@@ -335,9 +444,10 @@ fun SearchScreen(
 @Composable
 private fun SearchAlbumCard(album: AlbumGroup, onClick: () -> Unit) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = StudioConsole,
-        border = BorderStroke(1.dp, HairlineBorder),
+        shape = RoundedCornerShape(16.dp),
+        color = GlassCardFill,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, GlassBorder),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
@@ -366,6 +476,7 @@ private fun SearchAlbumCard(album: AlbumGroup, onClick: () -> Unit) {
             Text(
                 text = album.name,
                 style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -383,9 +494,10 @@ private fun SearchAlbumCard(album: AlbumGroup, onClick: () -> Unit) {
 @Composable
 private fun SearchArtistRow(artist: ArtistGroup, onClick: () -> Unit) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = StudioConsole,
-        border = BorderStroke(1.dp, HairlineBorder),
+        shape = RoundedCornerShape(14.dp),
+        color = GlassCardFill,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, GlassBorder),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)

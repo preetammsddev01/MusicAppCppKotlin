@@ -14,7 +14,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -22,9 +26,11 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.io.IOException
 import java.net.SocketTimeoutException
-import java.net.URLEncoder
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
@@ -33,6 +39,13 @@ sealed class SyncResult {
     data class Failure(val message: String) : SyncResult()
     data object NotConfigured : SyncResult()
 }
+
+data class MetadataScanState(
+    val isScanning: Boolean = false,
+    val scannedCount: Int = 0,
+    val totalCount: Int = 0,
+    val statusMessage: String? = null
+)
 
 class CloudMusicRepository(
     context: Context,
@@ -44,6 +57,9 @@ class CloudMusicRepository(
     private val metadataExtractor = EmbeddedMetadataExtractor(context)
     private val enrichmentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var enrichmentJob: Job? = null
+    private var megaScanJob: Job? = null
+    private val _metadataScanState = MutableStateFlow(MetadataScanState())
+    val metadataScanState: StateFlow<MetadataScanState> = _metadataScanState.asStateFlow()
 
     val isServerConfigured: Boolean
         get() = AdminServerConfig.isConfigured
@@ -75,6 +91,13 @@ class CloudMusicRepository(
             return@withContext SyncResult.NotConfigured
         }
 
+        // 0. If configured base URL is a MEGA public folder, purge non-MEGA legacy rows and sync
+        if (MegaCloudClient.isMegaFolderUrl(AdminServerConfig.baseUrl)) {
+            trackDao.deleteTracksNotMatchingStreamUrlPattern("${MegaCloudClient.MEGA_URI_PREFIX}%")
+            playlistDao.deleteOrphanedPlaylistRefs()
+            return@withContext syncFromMegaFolder(AdminServerConfig.baseUrl)
+        }
+
         val validationErrors = mutableListOf<String>()
         var lastNetworkError: Exception? = null
         var lastHttpCode: Int? = null
@@ -94,6 +117,7 @@ class CloudMusicRepository(
             val validatedDirect = validateStreamUrls(directTracks, validationErrors)
             if (validatedDirect.isNotEmpty()) {
                 trackDao.replaceCatalogPreservingUserState(validatedDirect)
+                playlistDao.deleteOrphanedPlaylistRefs()
                 scheduleBackgroundEnrichment()
                 return@withContext SyncResult.Success(validatedDirect.size)
             }
@@ -136,6 +160,7 @@ class CloudMusicRepository(
             val validatedHtml = validateStreamUrls(htmlFallbackTracks, validationErrors)
             if (validatedHtml.isNotEmpty()) {
                 trackDao.replaceCatalogPreservingUserState(validatedHtml)
+                playlistDao.deleteOrphanedPlaylistRefs()
                 scheduleBackgroundEnrichment()
                 return@withContext SyncResult.Success(validatedHtml.size)
             }
@@ -156,6 +181,22 @@ class CloudMusicRepository(
         SyncResult.Failure(failureMessage)
     }
 
+    private suspend fun syncFromMegaFolder(folderUrl: String): SyncResult {
+        return try {
+            val megaTracks = MegaCloudClient.fetchFolderTracks(okHttpClient, folderUrl)
+            if (megaTracks.isEmpty()) {
+                return SyncResult.Failure("No supported audio files were found in the shared MEGA folder.")
+            }
+            trackDao.replaceCatalogPreservingUserState(megaTracks)
+            playlistDao.deleteOrphanedPlaylistRefs()
+            SyncResult.Success(megaTracks.size)
+        } catch (e: MegaApiException) {
+            SyncResult.Failure(e.message ?: "Unable to load MEGA shared folder.")
+        } catch (e: Exception) {
+            SyncResult.Failure(formatNetworkError(e))
+        }
+    }
+
     private suspend fun validateStreamUrls(
         tracks: List<TrackEntity>,
         validationErrors: MutableList<String>
@@ -163,6 +204,9 @@ class CloudMusicRepository(
         val semaphore = Semaphore(4)
         tracks.map { track ->
             async {
+                if (MegaCloudClient.isMegaTrackUri(track.streamUrl)) {
+                    return@async track
+                }
                 semaphore.withPermit {
                     when (val result = StreamUrlResolver.verifyOrResolveAudioUrl(okHttpClient, track.streamUrl)) {
                         is StreamCheckResult.Playable -> {
@@ -206,7 +250,7 @@ class CloudMusicRepository(
             }
         }
 
-        // Folder / public-share URLs placed in AUDIO_SERVER_DIRECT_TRACKS (e.g. https://deepstorage.dev/testappuser)
+        // Folder / public-share URLs placed in AUDIO_SERVER_DIRECT_TRACKS
         AdminServerConfig.directTrackEntries
             .filterNot { FlexibleTrackParser.isSupportedAudioUrl(it) }
             .forEach { entry ->
@@ -261,12 +305,6 @@ class CloudMusicRepository(
                 return CandidateFetchResult(tracks = single, fromHtml = false)
             }
             val body = response.body?.string().orEmpty()
-            val deepStorageShare = FlexibleTrackParser.extractDeepStoragePublicShareInfo(body, effectiveUrl)
-            if (deepStorageShare != null) {
-                val shareTracks = fetchDeepStoragePublicShareTracks(deepStorageShare)
-                return CandidateFetchResult(tracks = shareTracks, fromHtml = false)
-            }
-
             val parsed = FlexibleTrackParser.parseCatalogPayload(
                 rawPayload = body,
                 contentType = contentType,
@@ -278,64 +316,6 @@ class CloudMusicRepository(
                 body.trimStart().startsWith("<html", ignoreCase = true)
             return CandidateFetchResult(tracks = parsed, fromHtml = isHtmlResponse)
         }
-    }
-
-    private fun fetchDeepStoragePublicShareTracks(shareInfo: DeepStorageShareInfo): List<TrackEntity> {
-        val collected = LinkedHashMap<String, TrackEntity>()
-        val pendingFolders = ArrayDeque<String>()
-        val visitedFolders = HashSet<String>()
-        pendingFolders.add("")
-        visitedFolders.add("")
-
-        val encodedUsername = URLEncoder.encode(shareInfo.username, "UTF-8").replace("+", "%20")
-
-        while (pendingFolders.isNotEmpty() && visitedFolders.size <= 30 && collected.size < 500) {
-            val relPath = pendingFolders.removeFirst()
-            var offset = 0
-            var pageCount = 0
-
-            while (pageCount < 20 && collected.size < 500) {
-                val encodedPath = URLEncoder.encode(relPath, "UTF-8").replace("+", "%20")
-                val apiUrl = "${shareInfo.apiOrigin}/public/api/files/$encodedUsername?path=$encodedPath&offset=$offset&sort=date_desc"
-                val apiReq = Request.Builder()
-                    .url(apiUrl)
-                    .get()
-                    .header("Accept", "application/json")
-                    .build()
-
-                val pageJson = okHttpClient.newCall(apiReq).execute().use { apiResp ->
-                    if (!apiResp.isSuccessful) break
-                    apiResp.body?.string().orEmpty()
-                }
-                if (pageJson.isBlank()) break
-
-                val page = runCatching {
-                    FlexibleTrackParser.parseDeepStorageFilesPage(pageJson, shareInfo.apiOrigin)
-                }.getOrNull() ?: break
-
-                page.tracks.forEach { track ->
-                    collected.putIfAbsent(track.streamUrl, track)
-                }
-
-                if (pageCount == 0) {
-                    page.folders.forEach { folderName ->
-                        val cleanName = folderName.trim('/')
-                        if (cleanName.isNotEmpty() && !cleanName.contains("..")) {
-                            val childPath = "$relPath$cleanName/"
-                            if (visitedFolders.size < 30 && visitedFolders.add(childPath)) {
-                                pendingFolders.add(childPath)
-                            }
-                        }
-                    }
-                }
-
-                if (!page.hasMore || page.nextOffset <= offset) break
-                offset = page.nextOffset
-                pageCount++
-            }
-        }
-
-        return collected.values.toList()
     }
 
     private fun formatValidationFailure(errors: List<String>): String {
@@ -357,6 +337,7 @@ class CloudMusicRepository(
         enrichmentJob?.cancel()
         enrichmentJob = enrichmentScope.launch {
             val pending = trackDao.getUnenrichedTracksOnce()
+                .filterNot { MegaCloudClient.isMegaTrackUri(it.streamUrl) }
             if (pending.isEmpty()) return@launch
             val semaphore = Semaphore(1)
             coroutineScope {
@@ -408,6 +389,171 @@ class CloudMusicRepository(
                     }
                 }.awaitAll()
             }
+        }
+    }
+
+    fun startLazyMegaMetadataScan() {
+        if (megaScanJob?.isActive == true) return
+        megaScanJob = enrichmentScope.launch {
+            val pending = trackDao.getAllTracksOnce().filter { track ->
+                MegaCloudClient.isMegaTrackUri(track.streamUrl) && (
+                    !track.metadataEnriched ||
+                        track.artist.equals("Unknown Artist", ignoreCase = true) ||
+                        track.album.equals("Singles & Loose Tracks", ignoreCase = true) ||
+                        track.album.equals("Public Cloud Collection", ignoreCase = true) ||
+                        track.album.equals("MEGA Cloud Collection", ignoreCase = true)
+                    )
+            }
+            if (pending.isEmpty()) {
+                _metadataScanState.value = MetadataScanState()
+                return@launch
+            }
+
+            val completed = AtomicInteger(0)
+            val aborted = AtomicBoolean(false)
+            _metadataScanState.value = MetadataScanState(
+                isScanning = true,
+                scannedCount = 0,
+                totalCount = pending.size,
+                statusMessage = null
+            )
+
+            val semaphore = Semaphore(2)
+            try {
+                coroutineScope {
+                    pending.map { track ->
+                        async {
+                            if (aborted.get()) return@async
+                            semaphore.withPermit {
+                                if (aborted.get()) return@withPermit
+                                val prevPriority = runCatching {
+                                    val p = android.os.Process.getThreadPriority(android.os.Process.myTid())
+                                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                                    p
+                                }.getOrNull()
+                                try {
+                                    val locator = MegaCloudClient.parseTrackLocator(track.streamUrl)
+                                    if (locator != null) {
+                                        val target = MegaCloudClient.resolveDownloadTarget(okHttpClient, locator)
+                                        val prefixLength = if (target.sizeBytes in 1L..262144L) {
+                                            target.sizeBytes.toInt()
+                                        } else {
+                                            262144
+                                        }
+                                        val prefixBytes = MegaCloudClient.readRangeDecrypted(
+                                            client = okHttpClient,
+                                            downloadUrl = target.url,
+                                            locator = locator,
+                                            startOffset = 0L,
+                                            length = prefixLength
+                                        )
+                                        var tags = AudioHeaderTagReader.parsePrefix(prefixBytes)
+                                        // Fall back to ID3v1 tail tags for MP3s without complete prefix tags
+                                        if ((tags == null || !tags.hasBasicInfo) &&
+                                            target.sizeBytes > 128L &&
+                                            track.format.equals("MP3", ignoreCase = true)
+                                        ) {
+                                            val tailBytes = MegaCloudClient.readRangeDecrypted(
+                                                client = okHttpClient,
+                                                downloadUrl = target.url,
+                                                locator = locator,
+                                                startOffset = target.sizeBytes - 128L,
+                                                length = 128
+                                            )
+                                            tags = AudioHeaderTagReader.mergeTags(
+                                                primary = tags,
+                                                fallback = AudioHeaderTagReader.parseId3v1(tailBytes)
+                                            )
+                                        }
+
+                                        val cachedArtUri = if (track.albumArtUrl.isNullOrBlank()) {
+                                            tags?.embeddedArtworkBytes?.let { bytes ->
+                                                metadataExtractor.saveArtworkBytes(track.id, bytes)
+                                            }
+                                        } else {
+                                            null
+                                        }
+
+                                        trackDao.updateEnrichedMetadata(
+                                            trackId = track.id,
+                                            title = tags?.title?.takeIf { it.isNotBlank() },
+                                            artist = tags?.artist?.takeIf { it.isNotBlank() },
+                                            album = tags?.album?.takeIf { it.isNotBlank() },
+                                            genre = tags?.genre?.takeIf { it.isNotBlank() },
+                                            albumArtUrl = cachedArtUri,
+                                            durationMs = 0L,
+                                            sampleRateHz = tags?.sampleRateHz ?: 0,
+                                            bitDepth = tags?.bitDepth ?: 0,
+                                            bitrateKbps = 0,
+                                            trackNumber = tags?.trackNumber ?: 0
+                                        )
+                                    }
+                                    delay(120L)
+                                } catch (e: MegaApiException) {
+                                    if (e.httpCode == 509 || e.httpCode == 429 ||
+                                        e.errorCode == -17 || e.errorCode == -4 || e.errorCode == -3
+                                    ) {
+                                        aborted.set(true)
+                                        _metadataScanState.value = MetadataScanState(
+                                            isScanning = false,
+                                            scannedCount = completed.get(),
+                                            totalCount = pending.size,
+                                            statusMessage = "Tag scan paused due to MEGA rate limit."
+                                        )
+                                    }
+                                } catch (_: Exception) {
+                                    // Skip unreachable individual track without stalling the batch
+                                } finally {
+                                    if (prevPriority != null) {
+                                        runCatching { android.os.Process.setThreadPriority(prevPriority) }
+                                    }
+                                    if (!aborted.get()) {
+                                        val done = completed.incrementAndGet()
+                                        _metadataScanState.value = MetadataScanState(
+                                            isScanning = done < pending.size,
+                                            scannedCount = done,
+                                            totalCount = pending.size
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            } finally {
+                if (!aborted.get()) {
+                    _metadataScanState.value = MetadataScanState(isScanning = false)
+                }
+            }
+        }
+    }
+
+    fun enrichTrackFromLocalFileAsync(track: TrackEntity, localUri: String) {
+        enrichmentScope.launch {
+            val localFile = runCatching { File(java.net.URI(localUri)) }.getOrNull() ?: return@launch
+            if (!localFile.exists() || localFile.length() == 0L) return@launch
+            val existing = trackDao.getTrackById(track.id) ?: return@launch
+            val needsMoreMeta = !existing.metadataEnriched ||
+                existing.albumArtUrl.isNullOrBlank() ||
+                existing.artist.equals("Unknown Artist", ignoreCase = true) ||
+                existing.album.equals("Singles & Loose Tracks", ignoreCase = true) ||
+                existing.album.equals("Public Cloud Collection", ignoreCase = true) ||
+                existing.durationMs <= 0L
+            if (!needsMoreMeta) return@launch
+            val enriched = metadataExtractor.extractFromLocalFile(existing, localFile) ?: return@launch
+            trackDao.updateEnrichedMetadata(
+                trackId = existing.id,
+                title = enriched.title,
+                artist = enriched.artist,
+                album = enriched.album,
+                genre = enriched.genre,
+                albumArtUrl = enriched.albumArtUrl,
+                durationMs = enriched.durationMs,
+                sampleRateHz = enriched.sampleRateHz,
+                bitDepth = enriched.bitDepth,
+                bitrateKbps = enriched.bitrateKbps,
+                trackNumber = enriched.trackNumber
+            )
         }
     }
 

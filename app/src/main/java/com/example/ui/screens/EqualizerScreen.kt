@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SurroundSound
@@ -77,9 +78,11 @@ import com.example.data.model.BuiltInEqPresets
 import com.example.data.model.EqualizerPreset
 import com.example.data.model.EqualizerState
 import com.example.data.model.formatFrequencyHz
+import com.example.ui.theme.ElevatedRack
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassCardFill
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.LosslessCyan
-import com.example.ui.theme.StudioConsole
 import com.example.ui.theme.TelemetryTextStyle
 import com.example.ui.theme.TonalRack
 import com.example.ui.theme.VerifiedEmerald
@@ -93,6 +96,7 @@ fun EqualizerScreen(
     onBandGainChange: (Int, Float) -> Unit,
     onBassBoostChange: (Int) -> Unit,
     onVirtualizerChange: (Int) -> Unit,
+    onHiResClarityChange: (Int) -> Unit,
     onResetFlat: () -> Unit,
     onSaveCustomPreset: (String) -> Unit,
     onDeleteCustomPreset: (String) -> Unit,
@@ -177,9 +181,9 @@ fun EqualizerScreen(
 
         // Frequency Response Curve Card
         Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = StudioConsole,
-            border = BorderStroke(1.dp, HairlineBorder),
+            shape = RoundedCornerShape(18.dp),
+            color = GlassCardFill,
+            border = BorderStroke(1.dp, GlassBorder),
             modifier = Modifier
                 .fillMaxWidth()
                 .alpha(if (state.isDspEnabled) 1f else 0.45f)
@@ -288,9 +292,9 @@ fun EqualizerScreen(
 
         // 10-Band Vertical Fader Console
         Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = StudioConsole,
-            border = BorderStroke(1.dp, HairlineBorder),
+            shape = RoundedCornerShape(18.dp),
+            color = GlassCardFill,
+            border = BorderStroke(1.dp, GlassBorder),
             modifier = Modifier
                 .fillMaxWidth()
                 .alpha(if (state.isDspEnabled) 1f else 0.45f)
@@ -364,12 +368,29 @@ fun EqualizerScreen(
                 modifier = Modifier.weight(1f)
             )
         }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Walkman-inspired Hi-Res Clarity & Smooth Voice Transition Module
+        DspEffectCard(
+            title = stringResource(R.string.hires_clarity_label),
+            subtitle = stringResource(R.string.hires_clarity_subtitle),
+            icon = Icons.Filled.HighQuality,
+            strength = state.hiResClarityStrength,
+            enabled = state.isDspEnabled,
+            accentColor = VerifiedEmerald,
+            onStrengthChange = onHiResClarityChange,
+            testTag = "hires_clarity_slider",
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 
     if (showSaveDialog) {
         AlertDialog(
             onDismissRequest = { showSaveDialog = false },
-            containerColor = StudioConsole,
+            containerColor = ElevatedRack,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("Save Custom EQ Preset", style = MaterialTheme.typography.titleLarge) },
             text = {
                 OutlinedTextField(
@@ -554,7 +575,7 @@ private fun StudioVerticalFader(
 
                 // Track Groove
                 drawRoundRect(
-                    color = TonalRack,
+                    color = HairlineBorder.copy(alpha = 0.72f),
                     topLeft = Offset(cx - trackW / 2f, pad),
                     size = Size(trackW, usableH),
                     cornerRadius = CornerRadius(trackW / 2f)
@@ -609,14 +630,15 @@ private fun DspEffectCard(
     accentColor: Color,
     onStrengthChange: (Int) -> Unit,
     testTag: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    subtitle: String? = null
 ) {
     val pct = (strength / 10).coerceIn(0, 100)
     Surface(
         modifier = modifier.alpha(if (enabled) 1f else 0.45f),
         shape = RoundedCornerShape(16.dp),
-        color = StudioConsole,
-        border = BorderStroke(1.dp, HairlineBorder)
+        color = GlassCardFill,
+        border = BorderStroke(1.dp, GlassBorder)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -641,6 +663,16 @@ private fun DspEffectCard(
                 text = title,
                 style = MaterialTheme.typography.titleSmall
             )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(modifier = Modifier.height(4.dp))
             Slider(
                 value = strength.toFloat(),
@@ -650,7 +682,7 @@ private fun DspEffectCard(
                 colors = SliderDefaults.colors(
                     thumbColor = accentColor,
                     activeTrackColor = accentColor,
-                    inactiveTrackColor = TonalRack
+                    inactiveTrackColor = HairlineBorder.copy(alpha = 0.75f)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -668,11 +700,11 @@ private fun PresetCurveCard(
     onDelete: (() -> Unit)?
 ) {
     val accent = if (selected) MaterialTheme.colorScheme.primary else LosslessCyan
-    val borderColor = if (selected) MaterialTheme.colorScheme.primary else HairlineBorder
+    val borderColor = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else GlassBorder
     val bgColor = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
     } else {
-        StudioConsole
+        GlassCardFill
     }
 
     Surface(
@@ -680,7 +712,7 @@ private fun PresetCurveCard(
         color = bgColor,
         border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
-            .width(126.dp)
+            .width(148.dp)
             .testTag("eq_preset_${preset.id}")
             .clickable(onClick = onClick)
     ) {
@@ -726,10 +758,16 @@ private fun PresetCurveCard(
             Spacer(modifier = Modifier.height(5.dp))
             val bassPct = (preset.bassBoost / 10).coerceIn(0, 100)
             val spacePct = (preset.virtualizer / 10).coerceIn(0, 100)
+            val clarityPct = (preset.hiResClarity / 10).coerceIn(0, 100)
+            val metricsLabel = when {
+                bassPct == 0 && spacePct == 0 && clarityPct == 0 -> "0 dB Direct"
+                clarityPct > 0 -> "B$bassPct S$spacePct C$clarityPct"
+                else -> "B $bassPct% · S $spacePct%"
+            }
             Text(
-                text = if (bassPct == 0 && spacePct == 0) "0 dB Direct" else "B $bassPct% · S $spacePct%",
+                text = metricsLabel,
                 style = TelemetryTextStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (clarityPct > 0 && selected) VerifiedEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1
             )
         }

@@ -9,6 +9,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.SettingsDataStore
 import com.example.data.remote.AuthInterceptor
 import com.example.data.remote.CloudMusicRepository
+import com.example.data.remote.MegaDownloadUrlCache
 import com.example.playback.PlaybackController
 import com.example.playback.PlaybackTelemetryBus
 import com.example.ui.util.AlbumArtPaletteExtractor
@@ -36,6 +37,8 @@ class AetherAudioApp : Application(), ImageLoaderFactory {
         private set
     lateinit var audioDspController: AudioDspController
         private set
+    lateinit var megaUrlCache: MegaDownloadUrlCache
+        private set
     lateinit var ephemeralAudioCacheManager: EphemeralAudioCacheManager
         private set
     lateinit var telemetryBus: PlaybackTelemetryBus
@@ -59,9 +62,11 @@ class AetherAudioApp : Application(), ImageLoaderFactory {
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
 
+        megaUrlCache = MegaDownloadUrlCache()
         ephemeralAudioCacheManager = EphemeralAudioCacheManager(
             tempDir = File(cacheDir, ".aether_tmp"),
-            okHttpClient = okHttpClient
+            okHttpClient = okHttpClient,
+            megaUrlCache = megaUrlCache
         ).apply {
             clearAll()
         }
@@ -77,7 +82,13 @@ class AetherAudioApp : Application(), ImageLoaderFactory {
 
         audioDspController = AudioDspController()
         telemetryBus = PlaybackTelemetryBus()
-        playbackController = PlaybackController(this, ephemeralAudioCacheManager)
+        playbackController = PlaybackController(
+            context = this,
+            cacheManager = ephemeralAudioCacheManager,
+            onLocalAudioPrepared = { track, localUri ->
+                cloudRepository.enrichTrackFromLocalFileAsync(track, localUri)
+            }
+        )
 
         sharedImageLoader = ImageLoader.Builder(this)
             .okHttpClient(okHttpClient)

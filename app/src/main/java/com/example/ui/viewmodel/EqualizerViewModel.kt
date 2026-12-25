@@ -66,7 +66,8 @@ class EqualizerViewModel(
             selectedPresetId = preset.id,
             bandLevelsDb = preset.bandLevelsDb,
             bassBoostStrength = preset.bassBoost,
-            virtualizerStrength = preset.virtualizer
+            virtualizerStrength = preset.virtualizer,
+            hiResClarityStrength = preset.hiResClarity
         )
         applyAndPersist(updated, immediatePersist = true)
     }
@@ -106,6 +107,16 @@ class EqualizerViewModel(
         applyAndPersist(updated, immediatePersist = false)
     }
 
+    fun updateHiResClarity(strength: Int) {
+        val current = uiState.value
+        val updated = current.copy(
+            isDspEnabled = true,
+            selectedPresetId = "custom",
+            hiResClarityStrength = strength.coerceIn(0, 1000)
+        )
+        applyAndPersist(updated, immediatePersist = false)
+    }
+
     fun resetToFlat() {
         selectPreset(BuiltInEqPresets.flat)
     }
@@ -120,6 +131,7 @@ class EqualizerViewModel(
             bandLevelsDb = current.bandLevelsDb,
             bassBoost = current.bassBoostStrength,
             virtualizer = current.virtualizerStrength,
+            hiResClarity = current.hiResClarityStrength,
             isBuiltIn = false
         )
         viewModelScope.launch {
@@ -159,7 +171,8 @@ class EqualizerViewModel(
                 selectedPresetId = updated.selectedPresetId,
                 bandLevelsDb = updated.bandLevelsDb,
                 bassBoostStrength = updated.bassBoostStrength,
-                virtualizerStrength = updated.virtualizerStrength
+                virtualizerStrength = updated.virtualizerStrength,
+                hiResClarityStrength = updated.hiResClarityStrength
             )
         }
     }

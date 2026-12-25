@@ -189,7 +189,9 @@ class AudioDspController {
 
         val enabled = state.isDspEnabled
         val isFlat = state.bandLevelsDb.all { kotlin.math.abs(it) < 0.05f } &&
-            state.bassBoostStrength == 0 && state.virtualizerStrength == 0
+            state.bassBoostStrength == 0 &&
+            state.virtualizerStrength == 0 &&
+            state.hiResClarityStrength == 0
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             dynamicsProcessing?.let { dp ->

@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.model.PlaylistWithTracks
 import com.example.data.model.TrackEntity
 import com.example.data.remote.CloudMusicRepository
+import com.example.data.remote.MetadataScanState
 import com.example.playback.PlaybackController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,7 +40,8 @@ data class LibraryUiState(
     val playlists: List<PlaylistWithTracks> = emptyList(),
     val albums: List<AlbumGroup> = emptyList(),
     val artists: List<ArtistGroup> = emptyList(),
-    val allTracks: List<TrackEntity> = emptyList()
+    val allTracks: List<TrackEntity> = emptyList(),
+    val metadataScan: MetadataScanState = MetadataScanState()
 )
 
 class LibraryViewModel(
@@ -62,8 +64,9 @@ class LibraryViewModel(
     val uiState: StateFlow<LibraryUiState> = combine(
         activeTab,
         detailView,
-        collectionsFlow
-    ) { tab, detail, bundle ->
+        collectionsFlow,
+        repository.metadataScanState
+    ) { tab, detail, bundle, scan ->
         LibraryUiState(
             activeTab = tab,
             detailView = detail,
@@ -72,7 +75,8 @@ class LibraryViewModel(
             playlists = bundle.playlists,
             albums = bundle.all.groupIntoAlbums(),
             artists = bundle.all.groupIntoArtists(),
-            allTracks = bundle.all
+            allTracks = bundle.all,
+            metadataScan = scan
         )
     }
         .flowOn(Dispatchers.Default)
@@ -85,6 +89,9 @@ class LibraryViewModel(
     fun selectTab(tab: LibraryTab) {
         activeTab.value = tab
         detailView.value = LibraryDetailView.None
+        if (tab == LibraryTab.ALBUMS || tab == LibraryTab.ARTISTS) {
+            repository.startLazyMegaMetadataScan()
+        }
     }
 
     fun openDetail(detail: LibraryDetailView) {

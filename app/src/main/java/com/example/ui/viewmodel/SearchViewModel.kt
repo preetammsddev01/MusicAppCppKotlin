@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.TrackEntity
 import com.example.data.remote.CloudMusicRepository
+import com.example.data.remote.MetadataScanState
 import com.example.playback.PlaybackController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,7 +32,8 @@ data class SearchUiState(
     val matchingTracks: List<TrackEntity> = emptyList(),
     val matchingAlbums: List<AlbumGroup> = emptyList(),
     val matchingArtists: List<ArtistGroup> = emptyList(),
-    val isServerConfigured: Boolean = false
+    val isServerConfigured: Boolean = false,
+    val metadataScan: MetadataScanState = MetadataScanState()
 )
 
 class SearchViewModel(
@@ -57,8 +59,9 @@ class SearchViewModel(
 
     val uiState: StateFlow<SearchUiState> = combine(
         repository.observeAllTracks(),
-        filterTuple
-    ) { allTracks, controls ->
+        filterTuple,
+        repository.metadataScanState
+    ) { allTracks, controls, scan ->
         val q = controls.query.trim().lowercase()
         val genres = allTracks
             .map { it.genre.trim() }
@@ -87,9 +90,14 @@ class SearchViewModel(
             matchesQuery && matchesGenre && matchesFilter
         }
 
-        val matchingAlbums = allTracks.groupIntoAlbums().filter { album ->
-            q.isEmpty() || album.name.lowercase().contains(q) || album.artist.lowercase().contains(q)
-        }
+        val matchingAlbums = allTracks
+            .filter { track ->
+                controls.genre == null || track.genre.equals(controls.genre, ignoreCase = true)
+            }
+            .groupIntoAlbums()
+            .filter { album ->
+                q.isEmpty() || album.name.lowercase().contains(q) || album.artist.lowercase().contains(q)
+            }
 
         val matchingArtists = allTracks.groupIntoArtists().filter { artist ->
             q.isEmpty() || artist.name.lowercase().contains(q)
@@ -105,7 +113,8 @@ class SearchViewModel(
             matchingTracks = filteredTracks,
             matchingAlbums = matchingAlbums,
             matchingArtists = matchingArtists,
-            isServerConfigured = repository.isServerConfigured
+            isServerConfigured = repository.isServerConfigured,
+            metadataScan = scan
         )
     }
         .flowOn(Dispatchers.Default)
@@ -123,6 +132,9 @@ class SearchViewModel(
         selectedFilter.value = filter
         if (filter != SearchFilter.ALBUMS) selectedAlbumName.value = null
         if (filter != SearchFilter.ARTISTS) selectedArtistName.value = null
+        if (filter == SearchFilter.ALBUMS || filter == SearchFilter.ARTISTS) {
+            repository.startLazyMegaMetadataScan()
+        }
     }
 
     fun selectGenre(genre: String?) {
@@ -133,12 +145,22 @@ class SearchViewModel(
 
     fun openAlbum(albumName: String?) {
         selectedAlbumName.value = albumName
-        if (albumName != null) selectedFilter.value = SearchFilter.ALBUMS
+        if (albumName != null) {
+            selectedFilter.value = SearchFilter.ALBUMS
+            repository.startLazyMegaMetadataScan()
+        }
     }
 
     fun openArtist(artistName: String?) {
         selectedArtistName.value = artistName
-        if (artistName != null) selectedFilter.value = SearchFilter.ARTISTS
+        if (artistName != null) {
+            selectedFilter.value = SearchFilter.ARTISTS
+            repository.startLazyMegaMetadataScan()
+        }
+    }
+
+    fun ensureAlbumsMetadataScan() {
+        repository.startLazyMegaMetadataScan()
     }
 
     fun playTrack(tracks: List<TrackEntity>, track: TrackEntity) {

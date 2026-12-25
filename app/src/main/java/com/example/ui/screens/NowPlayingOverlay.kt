@@ -1,9 +1,20 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +26,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,7 +72,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -80,13 +98,13 @@ import com.example.data.model.TrackEntity
 import com.example.ui.components.AlbumArtworkImage
 import com.example.ui.components.HiResFormatBadge
 import com.example.ui.components.formatDurationMs
+import com.example.ui.theme.ElevatedRack
 import com.example.ui.theme.ErrorCoral
-import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassCardFill
+import com.example.ui.theme.GlassHighlightBorder
 import com.example.ui.theme.LosslessCyan
-import com.example.ui.theme.ObsidianBg
-import com.example.ui.theme.StudioConsole
 import com.example.ui.theme.TelemetryTextStyle
-import com.example.ui.theme.TonalRack
 import com.example.ui.theme.VerifiedEmerald
 import com.example.ui.viewmodel.PlaybackUiState
 
@@ -116,25 +134,56 @@ fun NowPlayingOverlay(
     val isNativeCppEngine = eqState.isNativeCppEngine
     val isBitExactBypass = eqState.isBitExactBypass
     val activePresetName = BuiltInEqPresets.findById(eqState.selectedPresetId, eqState.customPresets)?.name
-        ?: if (eqState.selectedPresetId == "custom") "Custom" else "Flat"
+        ?: if (eqState.selectedPresetId == "custom") "Custom" else BuiltInEqPresets.walkmanSilk.name
 
     val track = playbackState.currentTrack ?: return
     var showQueueSheet by remember { mutableStateOf(false) }
     var showPresetSheet by remember { mutableStateOf(false) }
 
+    val backdropTop by animateColorAsState(
+        targetValue = playbackState.backdropTopColor,
+        animationSpec = tween(durationMillis = 600),
+        label = "now_playing_backdrop_top"
+    )
+    val backdropMid by animateColorAsState(
+        targetValue = playbackState.backdropMidColor,
+        animationSpec = tween(durationMillis = 600),
+        label = "now_playing_backdrop_mid"
+    )
+    val backdropBottom by animateColorAsState(
+        targetValue = playbackState.backdropBottomColor,
+        animationSpec = tween(durationMillis = 600),
+        label = "now_playing_backdrop_bottom"
+    )
+    val artBloomColor by animateColorAsState(
+        targetValue = playbackState.accentColor,
+        animationSpec = tween(durationMillis = 650),
+        label = "now_playing_art_bloom"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBg)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        playbackState.accentColor.copy(alpha = 0.28f),
-                        playbackState.secondaryGlowColor.copy(alpha = 0.14f),
-                        ObsidianBg
+            .drawBehind {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to backdropTop,
+                        0.48f to backdropMid,
+                        1.0f to backdropBottom
                     )
                 )
-            )
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.45f),
+                            artBloomColor.copy(alpha = 0.10f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.5f, size.height * 0.28f),
+                        radius = size.maxDimension * 0.62f
+                    )
+                )
+            }
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -175,6 +224,7 @@ fun NowPlayingOverlay(
                     Text(
                         text = track.album,
                         style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -197,15 +247,23 @@ fun NowPlayingOverlay(
             Spacer(modifier = Modifier.weight(0.5f))
 
             // Expansive Album Cover
-            AlbumArtworkImage(
-                artUrl = track.albumArtUrl,
-                contentDescription = "Album artwork for ${track.title}",
-                cornerRadius = 24.dp,
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                shadowElevation = 12.dp,
+                color = Color.Transparent,
+                border = BorderStroke(1.dp, GlassHighlightBorder),
                 modifier = Modifier
                     .fillMaxWidth(0.84f)
                     .widthIn(max = 350.dp)
                     .aspectRatio(1f)
-            )
+            ) {
+                AlbumArtworkImage(
+                    artUrl = track.albumArtUrl,
+                    contentDescription = "Album artwork for ${track.title}",
+                    cornerRadius = 24.dp,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
             Spacer(modifier = Modifier.weight(0.6f))
 
@@ -264,10 +322,10 @@ fun NowPlayingOverlay(
             // Hi-Res Signal Path Pill
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = StudioConsole.copy(alpha = 0.85f),
+                color = GlassCardFill,
                 border = BorderStroke(
                     1.dp,
-                    if (playbackState.isHiResSignal) LosslessCyan.copy(alpha = 0.5f) else HairlineBorder
+                    if (playbackState.isHiResSignal) LosslessCyan.copy(alpha = 0.45f) else GlassBorder
                 ),
                 modifier = Modifier.testTag("signal_path_pill")
             ) {
@@ -445,10 +503,15 @@ fun NowPlayingOverlay(
             ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = StudioConsole,
+                    color = GlassCardFill,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     border = BorderStroke(
                         1.dp,
-                        if (isDspEnabled && !isBitExactBypass) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else HairlineBorder
+                        if (isDspEnabled && !isBitExactBypass) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                        } else {
+                            GlassBorder
+                        }
                     ),
                     modifier = Modifier
                         .testTag("open_quick_presets_button")
@@ -467,15 +530,17 @@ fun NowPlayingOverlay(
                         )
                         Text(
                             text = "EQ · $activePresetName",
-                            style = MaterialTheme.typography.labelLarge
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = StudioConsole,
-                    border = BorderStroke(1.dp, HairlineBorder),
+                    color = GlassCardFill,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = BorderStroke(1.dp, GlassBorder),
                     modifier = Modifier
                         .testTag("open_queue_sheet_button")
                         .clickable { showQueueSheet = true }
@@ -489,11 +554,12 @@ fun NowPlayingOverlay(
                             imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = "Up Next (${playbackState.queue.size})",
-                            style = MaterialTheme.typography.labelLarge
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -545,7 +611,8 @@ private fun UpNextQueueSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = StudioConsole,
+        containerColor = ElevatedRack,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         contentWindowInsets = { WindowInsets(0) }
     ) {
         Column(
@@ -563,7 +630,8 @@ private fun UpNextQueueSheet(
             ) {
                 Text(
                     text = "Playback Queue",
-                    style = MaterialTheme.typography.titleLarge
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = "$cachedQueueCount/${queue.size} TEMP READY",
@@ -580,11 +648,12 @@ private fun UpNextQueueSheet(
                     val isCurrent = index == currentIndex
                     val prep = queuePrepStates[item.id]
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f) else TonalRack,
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f) else GlassCardFill,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(
                             1.dp,
-                            if (isCurrent) MaterialTheme.colorScheme.primary else HairlineBorder
+                            if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else GlassBorder
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -667,7 +736,8 @@ private fun QuickDspPresetSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = StudioConsole,
+        containerColor = ElevatedRack,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         contentWindowInsets = { WindowInsets(0) }
     ) {
         Column(
@@ -686,7 +756,8 @@ private fun QuickDspPresetSheet(
                 Column {
                     Text(
                         text = "C++ DSP Presets",
-                        style = MaterialTheme.typography.titleLarge
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = if (eqState.isNativeCppEngine) "64-Bit Native 10-Band Engine" else "10-Band Equalizer Profiles",
@@ -696,8 +767,8 @@ private fun QuickDspPresetSheet(
                 }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                     modifier = Modifier
                         .testTag("quick_sheet_open_studio")
                         .clickable(onClick = onOpenFullEqualizer)
@@ -720,10 +791,11 @@ private fun QuickDspPresetSheet(
                     val isSelected = eqState.selectedPresetId == preset.id
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f) else TonalRack,
+                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f) else GlassCardFill,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(
                             1.dp,
-                            if (isSelected) MaterialTheme.colorScheme.primary else HairlineBorder
+                            if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else GlassBorder
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -763,10 +835,15 @@ private fun QuickDspPresetSheet(
                             }
                             val bassPct = (preset.bassBoost / 10).coerceIn(0, 100)
                             val spacePct = (preset.virtualizer / 10).coerceIn(0, 100)
+                            val clarityPct = (preset.hiResClarity / 10).coerceIn(0, 100)
+                            val badgeLabel = when {
+                                bassPct == 0 && spacePct == 0 && clarityPct == 0 && preset.id == "flat" -> "BIT-EXACT"
+                                clarityPct > 0 -> "C $clarityPct% · S $spacePct%"
+                                else -> "B $bassPct% · S $spacePct%"
+                            }
                             HiResFormatBadge(
-                                label = if (bassPct == 0 && spacePct == 0 && preset.id == "flat") "BIT-EXACT"
-                                else "B $bassPct% · S $spacePct%",
-                                isHiRes = isSelected
+                                label = badgeLabel,
+                                isHiRes = isSelected || clarityPct > 0
                             )
                         }
                     }
@@ -776,6 +853,7 @@ private fun QuickDspPresetSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NowPlayingScrubber(
     positionMsFlow: StateFlow<Long>,
@@ -786,6 +864,41 @@ private fun NowPlayingScrubber(
     var isSeeking by remember { mutableStateOf(false) }
     var dragPositionMs by remember { mutableFloatStateOf(0f) }
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val isDragged by interactionSource.collectIsDraggedAsState()
+    val isActiveScrub = isSeeking || isPressed || isDragged
+
+    val thumbDiameter by animateDpAsState(
+        targetValue = if (isActiveScrub) 24.dp else 18.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "seek_thumb_diameter"
+    )
+    val haloAlpha by animateFloatAsState(
+        targetValue = if (isActiveScrub) 0.14f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "seek_thumb_halo_alpha"
+    )
+    val thumbFillAlpha by animateFloatAsState(
+        targetValue = if (isActiveScrub) 0.36f else 0.22f,
+        animationSpec = tween(durationMillis = 180),
+        label = "seek_thumb_fill_alpha"
+    )
+    val thumbBorderAlpha by animateFloatAsState(
+        targetValue = if (isActiveScrub) 0.90f else 0.72f,
+        animationSpec = tween(durationMillis = 180),
+        label = "seek_thumb_border_alpha"
+    )
+    val activeTrackAlpha by animateFloatAsState(
+        targetValue = if (isActiveScrub) 0.44f else 0.30f,
+        animationSpec = tween(durationMillis = 180),
+        label = "seek_active_track_alpha"
+    )
+
+    val slateInk = MaterialTheme.colorScheme.onSurface
     val displayPositionMs = if (isSeeking) dragPositionMs.toLong() else positionMs
     val totalMs = durationMs.coerceAtLeast(1L)
 
@@ -801,13 +914,94 @@ private fun NowPlayingScrubber(
                 isSeeking = false
             },
             valueRange = 0f..totalMs.toFloat(),
+            interactionSource = interactionSource,
             colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = HairlineBorder
+                thumbColor = Color.Transparent,
+                activeTrackColor = Color.Transparent,
+                inactiveTrackColor = Color.Transparent
             ),
+            thumb = {
+                Box(
+                    modifier = Modifier.size(38.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .background(
+                                color = slateInk.copy(alpha = haloAlpha),
+                                shape = CircleShape
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(thumbDiameter)
+                            .background(
+                                color = slateInk.copy(alpha = thumbFillAlpha),
+                                shape = CircleShape
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = Color.White.copy(alpha = thumbBorderAlpha),
+                                shape = CircleShape
+                            )
+                    )
+                }
+            },
+            track = { sliderState ->
+                val range = (sliderState.valueRange.endInclusive - sliderState.valueRange.start)
+                    .coerceAtLeast(1e-6f)
+                val fraction = ((sliderState.value - sliderState.valueRange.start) / range)
+                    .coerceIn(0f, 1f)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                    ) {
+                        val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                        val strokeWidth = 0.75.dp.toPx()
+                        // Airy frosted translucent platinum-slate base rail
+                        drawRoundRect(
+                            color = slateInk.copy(alpha = 0.11f),
+                            size = size,
+                            cornerRadius = radius
+                        )
+                        // Subtle translucent slate glass fill for played progress
+                        val activeWidth = size.width * fraction
+                        if (activeWidth > 0f) {
+                            drawRoundRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        slateInk.copy(alpha = activeTrackAlpha * 0.62f),
+                                        slateInk.copy(alpha = activeTrackAlpha)
+                                    ),
+                                    startX = 0f,
+                                    endX = activeWidth
+                                ),
+                                size = Size(activeWidth, size.height),
+                                cornerRadius = radius
+                            )
+                        }
+                        // Crisp white glass sheen rim so the capsule reads cleanly over light tints
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.70f),
+                            size = size,
+                            cornerRadius = radius,
+                            style = Stroke(width = strokeWidth)
+                        )
+                    }
+                }
+            },
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .testTag("now_playing_seek_slider")
         )
         Row(

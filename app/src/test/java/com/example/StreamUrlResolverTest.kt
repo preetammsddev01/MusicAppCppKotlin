@@ -44,9 +44,9 @@ class StreamUrlResolverTest {
         val client = fakeClient { req ->
             response(req, 200, "audio/flac")
         }
-        val result = StreamUrlResolver.verifyOrResolveAudioUrl(client, "https://deepstorage.dev/testappuser/song.flac")
+        val result = StreamUrlResolver.verifyOrResolveAudioUrl(client, "https://music.example.com/library/song.flac")
         assertTrue(result is StreamCheckResult.Playable)
-        assertEquals("https://deepstorage.dev/testappuser/song.flac", (result as StreamCheckResult.Playable).resolvedUrl)
+        assertEquals("https://music.example.com/library/song.flac", (result as StreamCheckResult.Playable).resolvedUrl)
     }
 
     @Test
@@ -55,20 +55,20 @@ class StreamUrlResolverTest {
             val url = req.url.toString()
             when {
                 req.method == "HEAD" -> response(req, 405, "text/plain")
-                url == "https://deepstorage.dev/testappuser/song.flac" -> {
+                url == "https://music.example.com/library/song.flac" -> {
                     val html = """<html><body><audio src="/raw/song.flac"></audio></body></html>"""
                     response(req, 200, "text/html", html.toByteArray())
                 }
-                url == "https://deepstorage.dev/raw/song.flac" -> {
+                url == "https://music.example.com/raw/song.flac" -> {
                     val flacMagic = byteArrayOf('f'.code.toByte(), 'L'.code.toByte(), 'a'.code.toByte(), 'C'.code.toByte(), 0, 0, 0, 34)
                     response(req, 206, "application/octet-stream", flacMagic)
                 }
                 else -> response(req, 404, "text/html", "<html>Not Found</html>".toByteArray())
             }
         }
-        val result = StreamUrlResolver.verifyOrResolveAudioUrl(client, "https://deepstorage.dev/testappuser/song.flac")
+        val result = StreamUrlResolver.verifyOrResolveAudioUrl(client, "https://music.example.com/library/song.flac")
         assertTrue(result is StreamCheckResult.Playable)
-        assertEquals("https://deepstorage.dev/raw/song.flac", (result as StreamCheckResult.Playable).resolvedUrl)
+        assertEquals("https://music.example.com/raw/song.flac", (result as StreamCheckResult.Playable).resolvedUrl)
     }
 
     @Test
@@ -76,7 +76,7 @@ class StreamUrlResolverTest {
         val client = fakeClient { req ->
             response(req, 200, "text/html", "<!DOCTYPE html><html><body>SPA</body></html>".toByteArray())
         }
-        val result = StreamUrlResolver.verifyOrResolveAudioUrl(client, "https://deepstorage.dev/testappuser/missing.flac")
+        val result = StreamUrlResolver.verifyOrResolveAudioUrl(client, "https://music.example.com/library/missing.flac")
         assertTrue(result is StreamCheckResult.Invalid)
     }
 
@@ -89,7 +89,7 @@ class StreamUrlResolverTest {
             })
             .build()
 
-        client.newCall(Request.Builder().url("https://deepstorage.dev/testappuser/bad.flac").build()).execute()
+        client.newCall(Request.Builder().url("https://music.example.com/library/bad.flac").build()).execute()
     }
 
     @Test
@@ -102,7 +102,7 @@ class StreamUrlResolverTest {
             })
             .build()
 
-        client.newCall(Request.Builder().url("https://deepstorage.dev/testappuser/good.flac").build()).execute().use { resp ->
+        client.newCall(Request.Builder().url("https://music.example.com/library/good.flac").build()).execute().use { resp ->
             assertEquals(200, resp.code)
             assertEquals("fLaC", resp.body?.string())
         }
@@ -114,20 +114,20 @@ class StreamUrlResolverTest {
             val url = req.url.toString()
             when {
                 req.method == "HEAD" -> response(req, 405, "text/plain")
-                url == "https://share.deepstorage.dev/testappuser/track.flac" -> {
-                    val html = """<html><script>{"downloadUrl":"https://cdn.deepstorage.dev/raw/blob_99"}</script></html>"""
+                url == "https://share.example.com/library/track.flac" -> {
+                    val html = """<html><script>{"downloadUrl":"https://cdn.example.com/raw/blob_99"}</script></html>"""
                     response(req, 200, "text/html; charset=utf-8", html.toByteArray())
                 }
-                url == "https://cdn.deepstorage.dev/raw/blob_99" -> {
+                url == "https://cdn.example.com/raw/blob_99" -> {
                     val flacMagic = byteArrayOf('f'.code.toByte(), 'L'.code.toByte(), 'a'.code.toByte(), 'C'.code.toByte())
                     response(req, 206, "audio/flac", flacMagic)
                 }
                 else -> response(req, 404, "text/html")
             }
         }
-        val result = StreamUrlResolver.verifyOrResolveAudioUrl(client, "https://share.deepstorage.dev/testappuser/track.flac")
+        val result = StreamUrlResolver.verifyOrResolveAudioUrl(client, "https://share.example.com/library/track.flac")
         assertTrue(result is StreamCheckResult.Playable)
-        assertEquals("https://cdn.deepstorage.dev/raw/blob_99", (result as StreamCheckResult.Playable).resolvedUrl)
+        assertEquals("https://cdn.example.com/raw/blob_99", (result as StreamCheckResult.Playable).resolvedUrl)
     }
 
     @Test
@@ -136,21 +136,21 @@ class StreamUrlResolverTest {
             val url = req.url.toString()
             when {
                 req.method == "HEAD" -> response(req, 405, "text/plain")
-                url == "https://share.deepstorage.dev/testappuser/track.flac" -> {
+                url == "https://share.example.com/library/track.flac" -> {
                     val redirectedReq = req.newBuilder()
-                        .url("https://share.deepstorage.dev/testappuser")
+                        .url("https://share.example.com/library")
                         .build()
                     response(redirectedReq, 200, "text/html; charset=utf-8", "<html><body>Share</body></html>".toByteArray())
                 }
-                url == "https://share.deepstorage.dev/testappuser/track.flac?raw=1" -> {
+                url == "https://share.example.com/library/track.flac?raw=1" -> {
                     val flacMagic = byteArrayOf('f'.code.toByte(), 'L'.code.toByte(), 'a'.code.toByte(), 'C'.code.toByte())
                     response(req, 206, "audio/flac", flacMagic)
                 }
                 else -> response(req, 404, "text/html", "<html>Not Found</html>".toByteArray())
             }
         }
-        val result = StreamUrlResolver.verifyOrResolveAudioUrl(client, "https://share.deepstorage.dev/testappuser/track.flac")
+        val result = StreamUrlResolver.verifyOrResolveAudioUrl(client, "https://share.example.com/library/track.flac")
         assertTrue(result is StreamCheckResult.Playable)
-        assertEquals("https://share.deepstorage.dev/testappuser/track.flac?raw=1", (result as StreamCheckResult.Playable).resolvedUrl)
+        assertEquals("https://share.example.com/library/track.flac?raw=1", (result as StreamCheckResult.Playable).resolvedUrl)
     }
 }

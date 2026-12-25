@@ -15,31 +15,11 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URLDecoder
 import java.security.MessageDigest
 
-data class DeepStorageShareInfo(
-    val apiOrigin: String,
-    val username: String
-)
-
-data class DeepStorageFilesPage(
-    val tracks: List<TrackEntity>,
-    val folders: List<String>,
-    val hasMore: Boolean,
-    val nextOffset: Int
-)
-
 object FlexibleTrackParser {
 
     // Extensions playable directly or via AudioByteConverter temp PCM WAV conversion
     private val AUDIO_EXTENSIONS = setOf(
         "flac", "wav", "alac", "m4a", "mp4", "aiff", "aif", "opus", "ogg", "oga", "mp3", "aac", "adts", "webm", "mka", "mkv", "ts", "flv", "amr", "ac3", "ec3"
-    )
-
-    private val STRICT_AUDIO_EXTENSIONS = setOf(
-        "flac", "wav", "alac", "m4a", "aiff", "aif", "opus", "ogg", "oga", "mp3", "aac", "adts", "mka", "amr", "ac3", "ec3"
-    )
-
-    private val DEEPSTORAGE_PAGE_USERNAME_REGEX = Regex(
-        """PAGE_USERNAME\s*=\s*["']([^"']+)["']"""
     )
 
     private val HTML_HREF_REGEX = Regex(
@@ -489,6 +469,10 @@ object FlexibleTrackParser {
 
         val cleanedStem = QUALITY_BRACKET_REGEX.replace(stem, "")
             .replace("–", "-")
+            .replace("—", "-")
+            .replace(Regex("""_-_|_-|-_"""), " - ")
+            .replace(Regex("""(?i)\[\s*(?:flac|mp3|320\s*kbps|256\s*kbps|128\s*kbps|official\s*(?:audio|video|lyric\s*video)|hd|hq|lossless|hi-?res)\s*]"""), "")
+            .replace(Regex("""(?i)\(\s*(?:flac|mp3|320\s*kbps|256\s*kbps|128\s*kbps|official\s*(?:audio|video|lyric\s*video)|hd|hq|lossless|hi-?res)\s*\)"""), "")
             .trim()
 
         var trackNumber = 0
@@ -496,7 +480,28 @@ object FlexibleTrackParser {
         var album = ""
         var title = ""
 
-        val dashParts = cleanedStem.split(Regex("""\s+-\s+"""))
+        // Extract optional album hints like `Song Title (From "Movie Name")` or `Song Title [Album]`
+        var workingStem = cleanedStem
+        val fromAlbumMatch = Regex("""\s*\((?:from|ost)\s+["']?([^"')]{2,60})["']?\)\s*""", RegexOption.IGNORE_CASE).find(workingStem)
+        if (fromAlbumMatch != null) {
+            album = fromAlbumMatch.groupValues[1].trim()
+            workingStem = workingStem.removeRange(fromAlbumMatch.range).trim()
+        } else {
+            val bracketAlbumMatch = Regex("""\s*\[([^\]\d][^\]]{2,50})]\s*$""").find(workingStem)
+            if (bracketAlbumMatch != null) {
+                val candidate = bracketAlbumMatch.groupValues[1].trim()
+                if (!candidate.contains("www.", ignoreCase = true) &&
+                    !candidate.contains(".com", ignoreCase = true) &&
+                    !candidate.contains("pagal", ignoreCase = true) &&
+                    !candidate.contains("wapking", ignoreCase = true)
+                ) {
+                    album = candidate
+                    workingStem = workingStem.removeRange(bracketAlbumMatch.range).trim()
+                }
+            }
+        }
+
+        val dashParts = workingStem.split(Regex("""\s+-\s+"""))
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
@@ -505,12 +510,12 @@ object FlexibleTrackParser {
                 val thirdNum = dashParts[2].toIntOrNull()
                 if (thirdNum != null) {
                     artist = dashParts[0]
-                    album = dashParts[1]
+                    if (album.isBlank()) album = dashParts[1]
                     trackNumber = thirdNum
                     title = dashParts.drop(3).joinToString(" - ")
                 } else {
                     artist = dashParts[0]
-                    album = dashParts[1]
+                    if (album.isBlank()) album = dashParts[1]
                     title = dashParts.drop(2).joinToString(" - ")
                 }
             }
@@ -522,7 +527,7 @@ object FlexibleTrackParser {
                     title = dashParts[2]
                 } else {
                     artist = dashParts[0]
-                    album = dashParts[1]
+                    if (album.isBlank()) album = dashParts[1]
                     title = dashParts[2]
                 }
             }
@@ -537,21 +542,48 @@ object FlexibleTrackParser {
                 }
             }
             else -> {
-                val leadingNumMatch = Regex("""^(\d{1,3})[\.\s_\-]+(.+)$""").find(cleanedStem)
-                if (leadingNumMatch != null) {
+                // Support compact `Artist-Title` filenames with a single unspaced hyphen
+                val leadingNumMatch = Regex("""^(\d{1,3})[\.\s_\-]+(.+)$""").find(workingStem)
+                val body = if (leadingNumMatch != null) {
                     trackNumber = leadingNumMatch.groupValues[1].toIntOrNull() ?: 0
-                    title = leadingNumMatch.groupValues[2]
+                    leadingNumMatch.groupValues[2].trim()
                 } else {
-                    title = cleanedStem
+                    workingStem
+                }
+                val compactHyphenParts = body.split('-').map { it.trim() }.filter { it.isNotEmpty() }
+                if (compactHyphenParts.size == 2 &&
+                    compactHyphenParts[0].length >= 2 &&
+                    compactHyphenParts[1].length >= 2 &&
+                    compactHyphenParts[0].toIntOrNull() == null
+                ) {
+                    artist = compactHyphenParts[0]
+                    title = compactHyphenParts[1]
+                } else {
+                    title = body
                 }
             }
         }
 
         if (folderSegments.size >= 2) {
-            if (artist.isBlank()) artist = cleanDisplaySegment(folderSegments[folderSegments.size - 2])
-            if (album.isBlank()) album = cleanDisplaySegment(folderSegments[folderSegments.size - 1])
-        } else if (folderSegments.size == 1 && album.isBlank()) {
-            album = cleanDisplaySegment(folderSegments[0])
+            val parentArtist = cleanDisplaySegment(folderSegments[folderSegments.size - 2])
+            val parentAlbum = cleanDisplaySegment(folderSegments[folderSegments.size - 1])
+            if (artist.isBlank() && !isGenericCollectionFolderName(parentArtist)) {
+                artist = parentArtist
+            }
+            if (album.isBlank() && !isGenericCollectionFolderName(parentAlbum)) {
+                album = parentAlbum
+            }
+        } else if (folderSegments.size == 1) {
+            val singleFolder = cleanDisplaySegment(folderSegments[0])
+            if (!isGenericCollectionFolderName(singleFolder)) {
+                val folderDashParts = singleFolder.split(Regex("""\s+-\s+""")).map { it.trim() }.filter { it.isNotEmpty() }
+                if (folderDashParts.size >= 2) {
+                    if (artist.isBlank()) artist = folderDashParts[0]
+                    if (album.isBlank()) album = folderDashParts.drop(1).joinToString(" - ")
+                } else if (album.isBlank()) {
+                    album = singleFolder
+                }
+            }
         }
 
         val normalizedTitle = cleanDisplaySegment(title).ifBlank { "Track ${index + 1}" }
@@ -565,6 +597,16 @@ object FlexibleTrackParser {
             trackNumber = trackNumber,
             sampleRateHz = sampleRateHint,
             bitDepth = bitDepthHint
+        )
+    }
+
+    internal fun isGenericCollectionFolderName(name: String): Boolean {
+        val normalized = name.lowercase().replace(Regex("""[_\-\s]+"""), " ").trim()
+        return normalized in setOf(
+            "music", "songs", "audio", "tracks", "files", "media", "mp3", "flac",
+            "downloads", "download", "share", "shared", "shareable folder", "public",
+            "collection", "my music", "all songs", "mega", "mega cloud collection",
+            "public cloud collection", "library", "root", "folder"
         )
     }
 
@@ -600,67 +642,6 @@ object FlexibleTrackParser {
             }
         }
         return null
-    }
-
-    fun extractDeepStoragePublicShareInfo(html: String, pageUrl: String): DeepStorageShareInfo? {
-        if (html.isBlank()) return null
-        val parsedUrl = pageUrl.toHttpUrlOrNull() ?: return null
-        val looksLikeDeepStorageShare =
-            html.contains("PAGE_USERNAME", ignoreCase = false) ||
-                html.contains("/assets/public_page.js", ignoreCase = true) ||
-                html.contains("/public/api/files/", ignoreCase = true)
-        if (!looksLikeDeepStorageShare) return null
-
-        val username = DEEPSTORAGE_PAGE_USERNAME_REGEX.find(html)?.groupValues?.get(1)?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: parsedUrl.pathSegments.firstOrNull { it.isNotBlank() }
-            ?: return null
-
-        val portSuffix = if ((parsedUrl.scheme == "https" && parsedUrl.port == 443) ||
-            (parsedUrl.scheme == "http" && parsedUrl.port == 80)
-        ) "" else ":${parsedUrl.port}"
-        val origin = "${parsedUrl.scheme}://${parsedUrl.host}$portSuffix"
-        return DeepStorageShareInfo(apiOrigin = origin, username = username)
-    }
-
-    fun parseDeepStorageFilesPage(rawJson: String, baseUrl: String): DeepStorageFilesPage {
-        val root = json.parseToJsonElement(rawJson) as? JsonObject
-            ?: return DeepStorageFilesPage(emptyList(), emptyList(), hasMore = false, nextOffset = 0)
-
-        val filesArray = root["files"] as? JsonArray ?: JsonArray(emptyList())
-        val tracks = mutableListOf<TrackEntity>()
-        filesArray.forEachIndexed { idx, element ->
-            val obj = element as? JsonObject ?: return@forEachIndexed
-            val fileName = obj.firstString("file_name", "fileName", "name") ?: ""
-            val fileLink = obj.firstString("file_link", "fileLink", "downloadUrl", "download_url", "streamUrl", "url")
-                ?: return@forEachIndexed
-            val candidateName = fileName.ifBlank { fileLink }
-            val ext = candidateName.substringBefore('?').substringBefore('#')
-                .substringAfterLast('.', "").lowercase()
-            if (fileName == ".keep" || ext !in STRICT_AUDIO_EXTENSIONS) {
-                return@forEachIndexed
-            }
-            parseTrackObject(obj, baseUrl, idx)?.let { tracks.add(it) }
-        }
-
-        val foldersArray = root["folders"] as? JsonArray ?: JsonArray(emptyList())
-        val folders = foldersArray.mapNotNull { elem ->
-            when (elem) {
-                is JsonPrimitive -> elem.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                is JsonObject -> elem.firstString("name", "folder_name", "path")
-                else -> null
-            }
-        }
-
-        val hasMore = (root["has_more"] as? JsonPrimitive)?.contentOrNull?.equals("true", ignoreCase = true) == true
-        val nextOffset = root.firstInt("next_offset", "nextOffset")
-
-        return DeepStorageFilesPage(
-            tracks = tracks,
-            folders = folders,
-            hasMore = hasMore,
-            nextOffset = nextOffset
-        )
     }
 
     private fun parseTrackObject(
@@ -817,7 +798,7 @@ object FlexibleTrackParser {
                 return base.resolve(trimmed)?.toString()
             }
         }
-        // Preserve any subpath on the base URL (e.g. https://deepstorage.dev/testappuser/)
+        // Preserve any subpath on the base URL (e.g. https://music.example.com/library/)
         val baseWithTrailingSlash = "${base.toString().trimEnd('/')}/".toHttpUrlOrNull() ?: base
         val relative = trimmed.trimStart('/')
         return baseWithTrailingSlash.resolve(relative)?.toString()

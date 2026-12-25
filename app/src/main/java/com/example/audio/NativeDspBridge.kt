@@ -40,10 +40,18 @@ object NativeDspBridge {
         enabled: Boolean,
         bandGainsDb: FloatArray,
         bassBoostStrength: Int,
-        virtualizerStrength: Int
+        virtualizerStrength: Int,
+        hiResClarityStrength: Int
     ) {
         if (isNativeLoaded && handle != 0L) {
-            nativeUpdateParameters(handle, enabled, bandGainsDb, bassBoostStrength, virtualizerStrength)
+            nativeUpdateParameters(
+                handle,
+                enabled,
+                bandGainsDb,
+                bassBoostStrength,
+                virtualizerStrength,
+                hiResClarityStrength
+            )
         }
     }
 
@@ -71,7 +79,8 @@ object NativeDspBridge {
         enabled: Boolean,
         bandGainsDb: FloatArray,
         bassBoostStrength: Int,
-        virtualizerStrength: Int
+        virtualizerStrength: Int,
+        hiResClarityStrength: Int
     )
     private external fun nativeIsProcessingActive(handle: Long): Boolean
     private external fun nativeProcessDirectBuffer(

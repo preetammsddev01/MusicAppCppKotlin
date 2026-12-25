@@ -14,8 +14,10 @@ import androidx.media3.common.Format
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -33,6 +35,7 @@ import com.example.AetherAudioApp
 import com.example.MainActivity
 import com.example.R
 import com.example.data.remote.AudioStreamGuardInterceptor
+import com.example.data.remote.MegaStreamingDataSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,37 +58,67 @@ class PlaybackService : MediaSessionService() {
             .addInterceptor(AudioStreamGuardInterceptor())
             .build()
         val okHttpDataSourceFactory = OkHttpDataSource.Factory(playbackHttpClient)
-        val baseDataSourceFactory = DefaultDataSource.Factory(this, okHttpDataSourceFactory)
-        val dataSourceFactory = ResolvingDataSource.Factory(baseDataSourceFactory) { dataSpec ->
-            val scheme = dataSpec.uri.scheme
-            if (scheme == "http" || scheme == "https") {
-                val localUri = app.ephemeralAudioCacheManager.getReadyLocalUriForUrl(dataSpec.uri.toString())
-                if (localUri != null) {
-                    dataSpec.buildUpon().setUri(Uri.parse(localUri)).build()
-                } else {
-                    dataSpec
+        val defaultDataSourceFactory = DefaultDataSource.Factory(this, okHttpDataSourceFactory)
+        val megaDataSourceFactory = MegaStreamingDataSource.Factory(
+            okHttpClient = app.okHttpClient,
+            urlCache = app.megaUrlCache
+        )
+        val dataSourceFactory = DataSource.Factory {
+            val delegate = defaultDataSourceFactory.createDataSource()
+            val megaSource = megaDataSourceFactory.createDataSource()
+            object : DataSource {
+                private var active: DataSource = delegate
+
+                override fun addTransferListener(transferListener: TransferListener) {
+                    delegate.addTransferListener(transferListener)
+                    megaSource.addTransferListener(transferListener)
                 }
-            } else {
-                dataSpec
+
+                override fun open(dataSpec: DataSpec): Long {
+                    val scheme = dataSpec.uri.scheme
+                    val resolvedSpec = if (scheme == "http" || scheme == "https" || scheme == "mega") {
+                        val localUri = app.ephemeralAudioCacheManager.getReadyLocalUriForUrl(dataSpec.uri.toString())
+                        if (localUri != null) {
+                            dataSpec.buildUpon().setUri(Uri.parse(localUri)).build()
+                        } else {
+                            dataSpec
+                        }
+                    } else {
+                        dataSpec
+                    }
+                    active = if (resolvedSpec.uri.scheme == "mega") megaSource else delegate
+                    return active.open(resolvedSpec)
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    active.read(buffer, offset, length)
+
+                override fun getUri(): Uri? = active.uri
+
+                override fun getResponseHeaders(): Map<String, List<String>> = active.responseHeaders
+
+                override fun close() {
+                    active.close()
+                }
             }
         }
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
 
         val audioTrackBufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
-            .setMinPcmBufferDurationUs(250_000)
-            .setMaxPcmBufferDurationUs(500_000)
-            .setPcmBufferMultiplicationFactor(2)
+            .setMinPcmBufferDurationUs(400_000)
+            .setMaxPcmBufferDurationUs(1_000_000)
+            .setPcmBufferMultiplicationFactor(4)
             .build()
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                8_000, // minBufferMs
-                20_000, // maxBufferMs
-                250,    // bufferForPlaybackMs
-                500     // bufferForPlaybackAfterRebufferMs
+                25_000, // minBufferMs
+                60_000, // maxBufferMs
+                1_200,  // bufferForPlaybackMs
+                2_500   // bufferForPlaybackAfterRebufferMs
             )
-            .setBackBuffer(0, false)
+            .setBackBuffer(15_000, false)
             .build()
 
         val renderersFactory = object : DefaultRenderersFactory(this) {

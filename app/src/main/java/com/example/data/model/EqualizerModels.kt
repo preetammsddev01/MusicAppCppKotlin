@@ -19,18 +19,42 @@ data class EqualizerPreset(
     val bandLevelsDb: List<Float>,
     val bassBoost: Int = 0,
     val virtualizer: Int = 0,
+    val hiResClarity: Int = 0,
     val isBuiltIn: Boolean = true,
     val description: String = "",
     val category: String = "Signature"
 )
 
 object BuiltInEqPresets {
+    val walkmanSilk = EqualizerPreset(
+        id = "walkman_silk",
+        name = "Walkman Silk",
+        bandLevelsDb = listOf(1.0f, 1.5f, 1.2f, 0.5f, 1.0f, 1.5f, 1.2f, 0.0f, 1.2f, 2.8f),
+        bassBoost = 140,
+        virtualizer = 260,
+        hiResClarity = 500,
+        description = "Open warm vocals, crisp presence, and airy silk Hi-Res detail",
+        category = "Signature"
+    )
+
+    val walkmanHiResClear = EqualizerPreset(
+        id = "walkman_hires_clear",
+        name = "Walkman Hi-Res Clear",
+        bandLevelsDb = listOf(0.8f, 1.4f, 1.0f, 0.4f, 1.2f, 2.0f, 1.6f, 0.6f, 2.0f, 3.5f),
+        bassBoost = 160,
+        virtualizer = 360,
+        hiResClarity = 720,
+        description = "Fatigue-free smooth voice transitions with crisp airy Hi-Res detail",
+        category = "Signature"
+    )
+
     val flat = EqualizerPreset(
         id = "flat",
         name = "Flat",
         bandLevelsDb = List(10) { 0f },
         bassBoost = 0,
         virtualizer = 0,
+        hiResClarity = 0,
         description = "Bit-exact 0 dB neutral C++ signal path",
         category = "Reference"
     )
@@ -41,6 +65,7 @@ object BuiltInEqPresets {
         bandLevelsDb = listOf(6.0f, 5.5f, 4.0f, 1.5f, 0f, -0.5f, 0f, 1.0f, 1.5f, 1.0f),
         bassBoost = 680,
         virtualizer = 160,
+        hiResClarity = 120,
         description = "Deep sub-bass shelf and warm 31–125 Hz punch",
         category = "Low End"
     )
@@ -136,6 +161,8 @@ object BuiltInEqPresets {
     )
 
     val all: List<EqualizerPreset> = listOf(
+        walkmanSilk,
+        walkmanHiResClear,
         flat,
         bassBoost,
         vocalEnhance,
@@ -157,14 +184,15 @@ object BuiltInEqPresets {
 
 data class EqualizerState(
     val isDspEnabled: Boolean = true,
-    val selectedPresetId: String = BuiltInEqPresets.flat.id,
+    val selectedPresetId: String = BuiltInEqPresets.walkmanSilk.id,
     val bandFrequenciesHz: List<Int> = TEN_BAND_FREQUENCIES_HZ,
-    val bandLevelsDb: List<Float> = List(10) { 0f },
-    val bassBoostStrength: Int = 0,
-    val virtualizerStrength: Int = 0,
+    val bandLevelsDb: List<Float> = BuiltInEqPresets.walkmanSilk.bandLevelsDb,
+    val bassBoostStrength: Int = BuiltInEqPresets.walkmanSilk.bassBoost,
+    val virtualizerStrength: Int = BuiltInEqPresets.walkmanSilk.virtualizer,
+    val hiResClarityStrength: Int = BuiltInEqPresets.walkmanSilk.hiResClarity,
     val isTenBandMode: Boolean = true,
     val isAudioSessionAttached: Boolean = false,
     val isNativeCppEngine: Boolean = false,
-    val isBitExactBypass: Boolean = true,
+    val isBitExactBypass: Boolean = false,
     val customPresets: List<EqualizerPreset> = emptyList()
 )
